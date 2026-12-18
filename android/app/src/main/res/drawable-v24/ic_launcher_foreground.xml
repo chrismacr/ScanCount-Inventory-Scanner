@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Inner Dark Card Plate -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M24,24h60v60h-60z" />
+    <!-- Amber Viewfinder Brackets -->
+    <path
+        android:strokeColor="#F59E0B"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M23,36 L23,23 L36,23 M72,23 L85,23 L85,36 M23,72 L23,85 L36,85 M72,85 L85,85 L85,72" />
+    <!-- Barcode Vertical Bars -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M32,36h3.5v35h-3.5z M38.5,36h2v35h-2z M49.5,36h2.2v35h-2.2z M54.5,36h3.8v35h-3.8z M65.5,36h4v35h-4z M72,36h2.5v35h-2.5z" />
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M43.2,36h3.8v35h-3.8z M61,36h2.2v35h-2.2z" />
+    <!-- Horizontal Laser Scanner Beam -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M26,52.5h56v3h-56z" />
+    <!-- Emerald Check Badge -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M74,74m-10,0a10,10 0,1 1,20 0a10,10 0,1 1,-20 0" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M69.5,74.2 L72.8,77.5 L78.8,71.0" />
+</vector>

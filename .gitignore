@@ -1,0 +1,25 @@
+# Dependencies & build output
+node_modules/
+dist/
+RELEASE_NOTES.md
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Android signing keys & keystores (never commit)
+*.jks
+*.keystore
+*.pem
+*.key
+*.p12
+*.pfx
+keystore.properties
+*.apk
+*.aab
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+*.log

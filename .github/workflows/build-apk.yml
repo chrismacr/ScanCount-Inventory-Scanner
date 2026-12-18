@@ -1,0 +1,224 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Compile Signed Android APK (Capacitor)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build web app, generate custom app icons & sync Capacitor Android project
+        env:
+          VITE_APP_VERSION: "1.2.${{ github.run_number }}"
+          VITE_BUILD_NUMBER: "${{ github.run_number }}"
+          VITE_SHARED_APP_URL: ${{ secrets.VITE_SHARED_APP_URL }}
+          VITE_DEV_APP_URL: ${{ secrets.VITE_DEV_APP_URL }}
+        run: |
+          node scripts/generate-app-icons.mjs
+          if [ ! -d "android" ]; then
+            npm run build
+            npx cap add android
+          fi
+          npm run cap:build
+          node scripts/generate-app-icons.mjs
+
+      - name: Configure Android SDK & Release Signing Keystore
+        working-directory: ./android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          # Ensure targetSdkVersion is 34 and kotlin_version is aligned to 2.2.20
+          if [ -f "variables.gradle" ]; then
+            sed -i 's/targetSdkVersion = 36/targetSdkVersion = 34/g' variables.gradle
+            sed -i "s/kotlinVersion = '2.1.0'/kotlin_version = '2.2.20'\n    kotlinVersion = '2.2.20'/g" variables.gradle
+          fi
+          if [ -f "build.gradle" ]; then
+            sed -i "s/ext.kotlin_version = '2.1.0'/ext.kotlin_version = '2.2.20'/g" build.gradle
+          fi
+
+          # Accept Android SDK licenses so Gradle can auto-install compileSdk / build-tools cleanly
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -n "$SDK_DIR" ] && [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+
+          # Decode release signing keystore from GitHub Actions Secrets (never committed to repo)
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > app/release.keystore
+            echo "HAS_RELEASE_SIGNING=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Release signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) are not configured. Building debug-signed APK instead."
+            echo "HAS_RELEASE_SIGNING=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Signed Release & Debug APKs
+        working-directory: ./android
+        env:
+          ANDROID_KEYSTORE_PATH: release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p gradle/wrapper
+          # Always restore a pristine binary gradle-wrapper.jar (protects against UTF-8 corruption during GitHub export)
+          if [ -f "../node_modules/@capacitor/cli/assets/android-template.tar.gz" ]; then
+            tar -xzf "../node_modules/@capacitor/cli/assets/android-template.tar.gz" gradle/wrapper/gradle-wrapper.jar || true
+          fi
+          if ! unzip -tq gradle/wrapper/gradle-wrapper.jar >/dev/null 2>&1; then
+            rm -f gradle/wrapper/gradle-wrapper.jar
+            curl -fsSL -o gradle/wrapper/gradle-wrapper.jar https://github.com/gradle/gradle/raw/v8.14.3/gradle/wrapper/gradle-wrapper.jar
+          fi
+          chmod +x gradlew
+
+          if [ "$HAS_RELEASE_SIGNING" = "true" ]; then
+            ./gradlew assembleRelease assembleDebug --no-daemon --stacktrace
+          else
+            ./gradlew assembleDebug --no-daemon --stacktrace
+          fi
+
+          VERSION_TAG="v1.2.${{ github.run_number }}"
+          APK_FILENAME="ScanCount-${VERSION_TAG}.apk"
+
+          # Copy signed APK to versioned filename in root directory
+          if [ "$HAS_RELEASE_SIGNING" = "true" ] && [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
+            cp app/build/outputs/apk/release/app-release.apk "../${APK_FILENAME}"
+          elif [ -f "app/build/outputs/apk/debug/app-debug.apk" ]; then
+            cp app/build/outputs/apk/debug/app-debug.apk "../${APK_FILENAME}"
+          else
+            echo "ERROR: No compiled APK found under app/build/outputs/apk/" >&2
+            exit 1
+          fi
+
+      - name: Clean Up Temporary Signing Keystore
+        if: always()
+        run: rm -f android/app/release.keystore
+
+      - name: Upload Compiled APK Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: ScanCount-v1.2.${{ github.run_number }}-APK
+          path: ScanCount-v1.2.${{ github.run_number }}.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish Versioned APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        continue-on-error: true
+        run: |
+          TAG="v1.2.${{ github.run_number }}"
+          APK_FILE="ScanCount-${TAG}.apk"
+          TITLE="ScanCount ${TAG} (Build #${{ github.run_number }})"
+          BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M UTC")
+          APK_SHA256=$(sha256sum "$APK_FILE" | awk '{print $1}')
+          APK_SIZE=$(du -h "$APK_FILE" | awk '{print $1}')
+
+          # Determine previous release tag for automatic git commit changelog
+          git fetch --tags --force || true
+          PREV_TAG=$(git tag --sort=-creatordate | grep -v "^${TAG}$" | head -n 1 || true)
+
+          if [ -n "$PREV_TAG" ]; then
+            COMMIT_RANGE="${PREV_TAG}..HEAD"
+            COMMIT_HEADER="### Automatic Git Commit Log (Changes since \`${PREV_TAG}\`)"
+            COMMIT_LOG=$(git log "$COMMIT_RANGE" --pretty=format:"- \`%h\` %s (%ad)" --date=short || true)
+          else
+            COMMIT_HEADER="### Automatic Git Commit Log (Recent Commits)"
+            COMMIT_LOG=$(git log -n 15 --pretty=format:"- \`%h\` %s (%ad)" --date=short || true)
+          fi
+
+          if [ -z "$COMMIT_LOG" ]; then
+            COMMIT_LOG="- \`$(git rev-parse --short HEAD)\` Maintenance build and signed APK package for ${TAG}"
+          fi
+
+          # Extract the latest release section from CHANGELOG.md so every GitHub Release always includes the up-to-date changelog
+          LATEST_CHANGELOG=""
+          if [ -f "CHANGELOG.md" ]; then
+            LATEST_CHANGELOG=$(awk '/^## \[/{if (found) exit; found=1; next} found {print}' CHANGELOG.md | sed '/^---$/d')
+          fi
+
+          cat <<EOF | sed 's/^          //' > RELEASE_NOTES.md
+          ## ScanCount ${TAG} — Signed Android Release (Build #${{ github.run_number }})
+
+          Direct-installable, production-signed Android APK for **ScanCount**. Download **\`${APK_FILE}\`** under **Assets** below on your Android phone or handheld barcode terminal to install or upgrade directly without unzipping.
+
+          ---
+
+          ### What's Changed (Release Changelog)
+
+          ${LATEST_CHANGELOG}
+
+          ---
+
+          ${COMMIT_HEADER}
+          ${COMMIT_LOG}
+
+          ---
+
+          ### APK Build Metadata & SHA-256 Checksum
+
+          | Property | Value |
+          | :--- | :--- |
+          | **APK Filename** | \`${APK_FILE}\` |
+          | **Version Tag** | \`${TAG}\` (Build #\`${{ github.run_number }}\`) |
+          | **Package ID** | \`com.scancount.app\` |
+          | **Target Android SDK** | Android 7.0 – 15 (API 24 – 34) |
+          | **APK File Size** | \`${APK_SIZE}\` |
+          | **Build Timestamp** | ${BUILD_DATE} |
+          | **SHA-256 Checksum** | \`${APK_SHA256}\` |
+
+          Verify downloaded APK integrity from any terminal:
+          \`\`\`bash
+          echo "${APK_SHA256}  ${APK_FILE}" | sha256sum --check
+          \`\`\`
+
+          ---
+
+          ### Android Installation & In-Place Upgrade Guide
+          1. Tap **\`${APK_FILE}\`** under **Assets** below to download the signed APK directly to your Android device.
+          2. Open the downloaded file from your notification shade or **Files / Downloads** app and tap **Install** (or **Update**).
+          3. **Zero Data Loss on Upgrade**: Every release is signed with the permanent ScanCount PKCS12 release certificate, so you can install new versions directly over your existing app while preserving your offline IndexedDB product catalog, counts, and settings.
+          EOF
+
+          RELEASE_ASSETS=("$APK_FILE")
+          if [ -f "CHANGELOG.md" ]; then
+            RELEASE_ASSETS+=("CHANGELOG.md")
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${RELEASE_ASSETS[@]}" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes-file RELEASE_NOTES.md
+          else
+            gh release create "$TAG" "${RELEASE_ASSETS[@]}" --title "$TITLE" --notes-file RELEASE_NOTES.md --latest
+          fi

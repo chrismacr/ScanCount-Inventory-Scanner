@@ -1,0 +1,6 @@
+{
+  "name": "ScanCount - Barcode Inventory Counter",
+  "description": "Professional inventory counting app with CSV import/export, hardware & camera barcode scanning, touch number pad, and variance analytics.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

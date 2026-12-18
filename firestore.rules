@@ -1,0 +1,104 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-\\.]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidSession(data) {
+      return data.keys().hasAll(['id', 'name', 'status', 'userId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'status', 'userId', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 256
+        && data.status in ['active', 'completed']
+        && data.userId is string && data.userId == request.auth.uid
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['id', 'sku', 'name', 'expectedQty', 'countedQty', 'userId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'sku', 'vendorSku', 'name', 'category', 'location',
+          'expectedQty', 'countedQty', 'cost', 'unit', 'notes',
+          'lastScannedAt', 'userId', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 128
+        && (!('vendorSku' in data) || (data.vendorSku is string && data.vendorSku.size() <= 128))
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 256
+        && (!('category' in data) || (data.category is string && data.category.size() <= 128))
+        && (!('location' in data) || (data.location is string && data.location.size() <= 128))
+        && data.expectedQty is number
+        && data.countedQty is number
+        && (!('cost' in data) || data.cost is number)
+        && (!('unit' in data) || (data.unit is string && data.unit.size() <= 32))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && (!('lastScannedAt' in data) || (data.lastScannedAt is string && data.lastScannedAt.size() <= 64))
+        && data.userId is string && data.userId == request.auth.uid
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    match /test/connection {
+      allow get: if true;
+    }
+
+    match /sessions/{sessionId} {
+      allow get: if isSignedIn() && isValidId(sessionId) && (resource == null || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(sessionId) && isValidSession(incoming());
+      allow update: if isSignedIn() && isValidId(sessionId) && isValidSession(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['id', 'name', 'status', 'userId', 'createdAt', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(sessionId) && (resource == null || existing().userId == request.auth.uid);
+
+      match /items/{itemId} {
+        allow get: if isSignedIn() && isValidId(sessionId) && isValidId(itemId) && (resource == null || existing().userId == request.auth.uid);
+        allow list: if isSignedIn() && existing().userId == request.auth.uid;
+        allow create: if isSignedIn() && isValidId(sessionId) && isValidId(itemId) && isValidProduct(incoming());
+        allow update: if isSignedIn() && isValidId(sessionId) && isValidId(itemId) && isValidProduct(incoming())
+          && existing().userId == request.auth.uid
+          && incoming().userId == existing().userId
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'id', 'sku', 'vendorSku', 'name', 'category', 'location',
+            'expectedQty', 'countedQty', 'cost', 'unit', 'notes',
+            'lastScannedAt', 'userId', 'createdAt', 'updatedAt'
+          ]);
+        allow delete: if isSignedIn() && isValidId(sessionId) && isValidId(itemId) && (resource == null || existing().userId == request.auth.uid);
+      }
+    }
+
+    match /products/{productId} {
+      allow get: if isSignedIn() && isValidId(productId) && (resource == null || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(productId) && isValidProduct(incoming());
+      allow update: if isSignedIn() && isValidId(productId) && isValidProduct(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'id', 'sku', 'vendorSku', 'name', 'category', 'location',
+          'expectedQty', 'countedQty', 'cost', 'unit', 'notes',
+          'lastScannedAt', 'userId', 'createdAt', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(productId) && (resource == null || existing().userId == request.auth.uid);
+    }
+  }
+}
