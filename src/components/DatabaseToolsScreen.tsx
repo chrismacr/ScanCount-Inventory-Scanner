@@ -82,7 +82,7 @@ interface DatabaseToolsScreenProps {
   onOpenExport: () => void;
   onSyncFromDb: () => void;
   onOpenDeleteAllScreen: () => void;
-  onRefreshData?: () => void;
+  onRefreshData?: (options?: { fullSessionReload?: boolean }) => void;
   onSignInGoogle?: () => void;
   onSignOutGoogle?: () => void;
 }
@@ -364,7 +364,7 @@ export function DatabaseToolsScreen({
       soundFx.playCountConfirmed();
       showToast(res.message, 'success');
       if (onRefreshData) {
-        onRefreshData();
+        onRefreshData({ fullSessionReload: true });
       }
     } catch (err: any) {
       console.error('Drive restore error:', err);
@@ -436,7 +436,7 @@ export function DatabaseToolsScreen({
       soundFx.playCountConfirmed();
       showToast(res.message, 'success');
       if (onRefreshData) {
-        onRefreshData();
+        onRefreshData({ fullSessionReload: true });
       }
     } catch (err: any) {
       console.error('Restore error:', err);

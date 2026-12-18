@@ -61,6 +61,7 @@ import {
 } from '../utils/lotDecoder';
 import { soundFx } from '../utils/audio';
 import { toTitleCase } from '../utils/textUtils';
+import { isSessionFinalized } from '../utils/storage';
 import {
   DEFAULT_LOGO_URL,
   getEffectiveCompanyName,
@@ -595,7 +596,7 @@ export function ReportsScreen({
     setIsEditingCounter(false);
   };
 
-  const isPosted = Boolean(session.isPosted);
+  const isPosted = isSessionFinalized(session);
   const postingStatusLabel = isPosted ? 'Posted' : 'Not Posted';
   const reportItems = useMemo(
     () =>

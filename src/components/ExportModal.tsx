@@ -50,6 +50,7 @@ import {
   GoogleAuthErrorDetails,
 } from '../services/auth';
 import { soundFx } from '../utils/audio';
+import { isSessionFinalized } from '../utils/storage';
 import {
   getEffectiveCompanyName,
   getCounterName,
@@ -72,7 +73,7 @@ export function ExportModal({ session, onClose }: ExportModalProps) {
   const [driveFormat, setDriveFormat] = useState<'sheets' | 'csv' | 'xlsx'>('sheets');
 
   const effectiveCounter = session.counterName || getCounterName() || undefined;
-  const isPosted = Boolean(session.isPosted);
+  const isPosted = isSessionFinalized(session);
   const postingStatusLabel = isPosted ? 'Posted' : 'Not Posted';
   const reportItems =
     isPosted && session.postedItems && session.postedItems.length > 0

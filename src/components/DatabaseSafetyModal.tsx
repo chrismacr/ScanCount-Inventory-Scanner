@@ -79,7 +79,7 @@ interface DatabaseSafetyModalProps {
   currentUser?: User | null;
   onSyncFromDb: () => void;
   onOpenDeleteAllScreen?: () => void;
-  onRefreshData?: () => void;
+  onRefreshData?: (options?: { fullSessionReload?: boolean }) => void;
 }
 
 export function DatabaseSafetyModal({
@@ -322,7 +322,7 @@ export function DatabaseSafetyModal({
       soundFx.playCountConfirmed();
       showToast(res.message, 'success');
       if (onRefreshData) {
-        onRefreshData();
+        onRefreshData({ fullSessionReload: true });
       }
     } catch (err: any) {
       soundFx.playNotFound();
@@ -393,7 +393,7 @@ export function DatabaseSafetyModal({
       soundFx.playCountConfirmed();
       showToast(res.message, 'success');
       if (onRefreshData) {
-        onRefreshData();
+        onRefreshData({ fullSessionReload: true });
       }
     } catch (err: any) {
       console.error('Restore error:', err);

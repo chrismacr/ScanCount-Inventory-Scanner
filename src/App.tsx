@@ -287,7 +287,7 @@ export default function App() {
       try {
         const currentSession = activeSessionRef.current;
         if (!currentSession) return;
-        if (currentSession.isPosted || currentSession.status === 'completed') {
+        if (isSessionFinalized(currentSession)) {
           window.localStorage.removeItem(HIDDEN_ACTIVE_SESSION_BACKUP_KEY);
           return;
         }
@@ -486,10 +486,21 @@ export default function App() {
       });
 
       let anyChanged = false;
+      const currentIsFinalized = isSessionFinalized(currentSession);
       const updatedItems = currentSession.items.map((sessionItem) => {
         const key = (sessionItem.sku || '').trim().toLowerCase();
         const dbItem = bySku.get(key);
-        if (!dbItem) return sessionItem;
+        if (!dbItem) {
+          return currentIsFinalized &&
+            (sessionItem.countedQty > 0 || sessionItem.lastScannedAt || sessionItem.locationCounts)
+            ? {
+                ...sessionItem,
+                countedQty: 0,
+                locationCounts: undefined,
+                lastScannedAt: undefined,
+              }
+            : sessionItem;
+        }
         if (
           dbItem.cost !== sessionItem.cost ||
           dbItem.previousCost !== sessionItem.previousCost ||
@@ -503,6 +514,13 @@ export default function App() {
           anyChanged = true;
           return {
             ...sessionItem,
+            ...(currentIsFinalized
+              ? {
+                  countedQty: 0,
+                  locationCounts: undefined,
+                  lastScannedAt: undefined,
+                }
+              : {}),
             cost: dbItem.cost ?? sessionItem.cost,
             previousCost: dbItem.previousCost ?? sessionItem.previousCost,
             costChangedAt: dbItem.costChangedAt ?? sessionItem.costChangedAt,
@@ -1757,6 +1775,139 @@ export default function App() {
     setTimeout(() => setStatusNotification(null), 5000);
   };
 
+  /**
+   * Refreshes app state after a DBF sync (catalog-only: never resets or reconciles sessions)
+   * or after a full JSON/Drive database backup restore (fullSessionReload: true).
+   */
+  const handleRefreshData = (options?: { fullSessionReload?: boolean }) => {
+    if (options?.fullSessionReload) {
+      Promise.all([
+        flushPendingIndexedDbSessionWrites(),
+        flushPendingIndexedDbProductWrites(),
+      ])
+        .then(() => {
+          resetSessionsCacheForReload();
+          return Promise.all([loadSessionsFromIndexedDb(), loadLocalProductsFromDb()]);
+        })
+        .then(([idbSessionData, items]) => {
+          setLocalDbCount(items.length);
+          const reconciled = reconcileSessionsWithIndexedDb(
+            idbSessionData.sessions,
+            idbSessionData.activeSessionId,
+            items
+          );
+          activeSessionRef.current = reconciled.activeSession;
+          setSessions(reconciled.sessions);
+          setActiveSession(reconciled.activeSession);
+          setCompanyLogo(getCompanyLogo());
+          setCompanyName(getCompanyName());
+        })
+        .catch(() => {});
+      return;
+    }
+
+    // DBF sync refresh: only refresh catalog metadata/prices/stock into memory without resetting
+    // the sessions cache or re-running startup reconciliation (which could resurrect stale/finalized counts).
+    flushPendingIndexedDbProductWrites()
+      .then(() => {
+        const dbProducts = getLocalProductsSync();
+        setLocalDbCount(dbProducts.length);
+        const currentSession = activeSessionRef.current;
+        if (!currentSession || dbProducts.length === 0) return;
+
+        const bySku = new Map<string, InventoryItem>();
+        dbProducts.forEach((dbItem) => {
+          if (dbItem.sku) {
+            bySku.set(dbItem.sku.trim().toLowerCase(), dbItem);
+          }
+        });
+
+        const currentIsFinalized = isSessionFinalized(currentSession);
+        let anyChanged = false;
+        const syncedItems = currentSession.items.map((sessionItem) => {
+          const key = (sessionItem.sku || '').trim().toLowerCase();
+          const dbItem = bySku.get(key);
+          if (!dbItem) {
+            if (
+              currentIsFinalized &&
+              (sessionItem.countedQty > 0 || sessionItem.lastScannedAt || sessionItem.locationCounts)
+            ) {
+              anyChanged = true;
+              return {
+                ...sessionItem,
+                countedQty: 0,
+                locationCounts: undefined,
+                lastScannedAt: undefined,
+              };
+            }
+            return sessionItem;
+          }
+          bySku.delete(key);
+          if (
+            dbItem.expectedQty !== sessionItem.expectedQty ||
+            dbItem.cost !== sessionItem.cost ||
+            dbItem.previousCost !== sessionItem.previousCost ||
+            dbItem.costChangedAt !== sessionItem.costChangedAt ||
+            dbItem.costChangeSource !== sessionItem.costChangeSource ||
+            dbItem.dayPrice !== sessionItem.dayPrice ||
+            dbItem.sellingPrice !== sessionItem.sellingPrice ||
+            dbItem.avgDailySales !== sessionItem.avgDailySales ||
+            dbItem.totalUnitsSoldTracked !== sessionItem.totalUnitsSoldTracked ||
+            dbItem.lastSoldAt !== sessionItem.lastSoldAt ||
+            dbItem.vendor !== sessionItem.vendor ||
+            dbItem.onOrderQty !== sessionItem.onOrderQty
+          ) {
+            anyChanged = true;
+            return {
+              ...sessionItem,
+              expectedQty: dbItem.expectedQty,
+              cost: dbItem.cost ?? sessionItem.cost,
+              previousCost: dbItem.previousCost ?? sessionItem.previousCost,
+              costChangedAt: dbItem.costChangedAt ?? sessionItem.costChangedAt,
+              costChangeSource: dbItem.costChangeSource ?? sessionItem.costChangeSource,
+              dayPrice: dbItem.dayPrice ?? sessionItem.dayPrice,
+              sellingPrice: dbItem.sellingPrice ?? sessionItem.sellingPrice,
+              avgDailySales: dbItem.avgDailySales ?? sessionItem.avgDailySales,
+              totalUnitsSoldTracked:
+                dbItem.totalUnitsSoldTracked ?? sessionItem.totalUnitsSoldTracked,
+              lastSoldAt: dbItem.lastSoldAt ?? sessionItem.lastSoldAt,
+              vendor: dbItem.vendor ?? sessionItem.vendor,
+              onOrderQty: dbItem.onOrderQty ?? sessionItem.onOrderQty,
+              countedQty: currentIsFinalized ? 0 : sessionItem.countedQty,
+              locationCounts: currentIsFinalized ? undefined : sessionItem.locationCounts,
+              lastScannedAt: currentIsFinalized ? undefined : sessionItem.lastScannedAt,
+            };
+          }
+          return sessionItem;
+        });
+
+        if (bySku.size > 0) {
+          anyChanged = true;
+          bySku.forEach((newDbItem) => {
+            syncedItems.push({
+              ...newDbItem,
+              countedQty: 0,
+              locationCounts: undefined,
+              lastScannedAt: undefined,
+            });
+          });
+        }
+
+        if (anyChanged) {
+          const updatedSession: InventorySession = {
+            ...currentSession,
+            items: syncedItems,
+            updatedAt: new Date().toISOString(),
+          };
+          const persisted = updateSession(updatedSession, { skipCatalogDbSave: true });
+          activeSessionRef.current = persisted;
+          setActiveSession(persisted);
+          setSessions(loadAllSessions());
+        }
+      })
+      .catch(() => {});
+  };
+
   return (
     <BluetoothSoftKeyboardProvider>
       <div className="min-h-[var(--app-height,100dvh)] w-full bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-amber-500 selection:text-slate-950">
@@ -1916,24 +2067,7 @@ export default function App() {
           onOpenDeleteAllScreen={() => setCurrentScreen('delete_all')}
           onSignInGoogle={handleSignInGoogle}
           onSignOutGoogle={handleSignOutGoogle}
-          onRefreshData={() => {
-            resetSessionsCacheForReload();
-            Promise.all([loadSessionsFromIndexedDb(), loadLocalProductsFromDb()]).then(
-              ([idbSessionData, items]) => {
-                setLocalDbCount(items.length);
-                const reconciled = reconcileSessionsWithIndexedDb(
-                  idbSessionData.sessions,
-                  idbSessionData.activeSessionId,
-                  items
-                );
-                activeSessionRef.current = reconciled.activeSession;
-                setSessions(reconciled.sessions);
-                setActiveSession(reconciled.activeSession);
-                setCompanyLogo(getCompanyLogo());
-                setCompanyName(getCompanyName());
-              }
-            );
-          }}
+          onRefreshData={handleRefreshData}
         />
       ) : currentScreen === 'delete_all' ? (
         <DeleteAllScreen
@@ -2245,24 +2379,7 @@ export default function App() {
           currentUser={currentUser}
           onSyncFromDb={handleSyncFromDb}
           onOpenDeleteAllScreen={() => setCurrentScreen('delete_all')}
-          onRefreshData={() => {
-            resetSessionsCacheForReload();
-            Promise.all([loadSessionsFromIndexedDb(), loadLocalProductsFromDb()]).then(
-              ([idbSessionData, items]) => {
-                setLocalDbCount(items.length);
-                const reconciled = reconcileSessionsWithIndexedDb(
-                  idbSessionData.sessions,
-                  idbSessionData.activeSessionId,
-                  items
-                );
-                activeSessionRef.current = reconciled.activeSession;
-                setSessions(reconciled.sessions);
-                setActiveSession(reconciled.activeSession);
-                setCompanyLogo(getCompanyLogo());
-                setCompanyName(getCompanyName());
-              }
-            );
-          }}
+          onRefreshData={handleRefreshData}
         />
       )}
 

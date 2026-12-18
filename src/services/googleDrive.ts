@@ -6,6 +6,7 @@ import {
   getLocalProductsSync,
   saveMicroBizSalesRecords,
   upsertReceivingInvoicesFromMicroBizPo,
+  flushPendingIndexedDbProductWrites,
   MicroBizPoSyncSummary,
 } from './localProductDb';
 import {
@@ -906,6 +907,7 @@ export async function uploadAndLinkMicroBizFileToDrive(
     const syncResult = await syncPosStockToLocalDb(parsed.items, fileName, {
       quantitiesOnly: config.quantitiesOnly !== false,
       skipUnmatched: config.skipUnmatched !== false,
+      clearStaleCounts: true,
     });
     const nowIso = new Date().toISOString();
 
@@ -987,6 +989,7 @@ export async function syncMicroBizFromLocalBuffer(
     const syncResult = await syncPosStockToLocalDb(parsed.items, fileName, {
       quantitiesOnly: currentConfig.quantitiesOnly !== false,
       skipUnmatched: currentConfig.skipUnmatched !== false,
+      clearStaleCounts: !options?.allowDuringCount,
     });
     const nowIso = new Date().toISOString();
     const modTimeIso = fileLastModifiedMs
@@ -1623,6 +1626,7 @@ export async function syncMicroBizFromGoogleDriveSharedLink(
     const syncResult = await syncPosStockToLocalDb(parsed.items, fileName, {
       quantitiesOnly: config.quantitiesOnly !== false,
       skipUnmatched: config.skipUnmatched !== false,
+      clearStaleCounts: !options?.allowDuringCount,
     });
     const webViewLink = sharedUrl.trim().startsWith('http')
       ? sharedUrl.trim()
@@ -1728,6 +1732,7 @@ export async function syncMicroBizFromDropboxSharedLink(
     const syncResult = await syncPosStockToLocalDb(parsed.items, fileName, {
       quantitiesOnly: config.quantitiesOnly !== false,
       skipUnmatched: config.skipUnmatched !== false,
+      clearStaleCounts: !options?.allowDuringCount,
     });
     const lastModHeader = response.headers.get('last-modified');
     const modTimeIso = lastModHeader
@@ -1894,6 +1899,7 @@ export async function uploadAndLinkMicroBizFileToDropbox(
     const syncResult = await syncPosStockToLocalDb(parsed.items, fileName, {
       quantitiesOnly: config.quantitiesOnly !== false,
       skipUnmatched: config.skipUnmatched !== false,
+      clearStaleCounts: true,
     });
     const nowIso = new Date().toISOString();
     const fingerprint = meta.content_hash || computeBufferFingerprint(fileBuffer);
@@ -2032,6 +2038,7 @@ export async function syncMicroBizFromDropboxApi(
     const syncResult = await syncPosStockToLocalDb(parsed.items, fileName, {
       quantitiesOnly: config.quantitiesOnly !== false,
       skipUnmatched: config.skipUnmatched !== false,
+      clearStaleCounts: !options?.allowDuringCount,
     });
     const fingerprint = meta.content_hash || computeBufferFingerprint(buffer);
 
@@ -2346,6 +2353,7 @@ export async function checkAndPullMicroBizPosStock(options?: {
     const syncResult = await syncPosStockToLocalDb(parsed.items, targetFileMeta.name, {
       quantitiesOnly: config.quantitiesOnly !== false,
       skipUnmatched: config.skipUnmatched !== false,
+      clearStaleCounts: !allowDuringCount,
     });
 
     const updatedConfig = saveMicroBizPosSyncConfig({
@@ -2836,6 +2844,7 @@ export async function syncMicroBizPurchaseOrdersFromDropboxLinks(
           totalOpenUnits: 0,
           allInvoices: [],
         };
+  await flushPendingIndexedDbProductWrites();
 
   const nowIso = new Date().toISOString();
   const summaryParts: string[] = [];
@@ -2918,6 +2927,7 @@ export async function syncMicroBizPoHiFromLocalBuffer(
           totalOpenUnits: 0,
           allInvoices: [],
         };
+  await flushPendingIndexedDbProductWrites();
 
   return {
     poSummary,

@@ -312,6 +312,7 @@ export function getLocalCatalogCount(): number {
  * automatically purging any records whose SKU contains "item-".
  */
 export async function loadLocalProductsFromDb(): Promise<InventoryItem[]> {
+  await flushPendingIndexedDbProductWrites();
   const db = await openIndexedDb();
   if (!db) {
     return getLocalProductsSync();
@@ -1032,6 +1033,7 @@ export async function loadSessionsFromIndexedDb(): Promise<{
   sessions: InventorySession[];
   activeSessionId: string;
 }> {
+  await flushPendingIndexedDbSessionWrites();
   const db = await openIndexedDb();
   if (!db || !db.objectStoreNames.contains(STORE_SESSIONS)) {
     return { sessions: [], activeSessionId: '' };
@@ -1346,6 +1348,13 @@ export async function restoreFullDatabaseBackup(
             ? s.postedItems.filter((it: any) => it && !isItemPrefixSku(it.sku))
             : s.postedItems,
         }));
+        try {
+          localStorage.removeItem('scancount_finalized_sessions_v1');
+          localStorage.removeItem('scancount_deleted_sessions_v1');
+          localStorage.removeItem('__scancount_hidden_active_session_backup_v1');
+        } catch {
+          // Ignore storage cleanup errors
+        }
         await saveSessionsToIndexedDb(cleanedSessions, cleanedSessions[0]?.id || '');
         try {
           localStorage.setItem('scancount_sessions_v1', JSON.stringify(cleanedSessions));
@@ -1436,6 +1445,8 @@ export async function initLocalProductDb(seedItems: InventoryItem[] = []): Promi
 export interface PosStockSyncOptions {
   quantitiesOnly?: boolean;
   skipUnmatched?: boolean;
+  /** When true (no active count in progress), clears any stale leftover countedQty/lastScannedAt from catalog DB */
+  clearStaleCounts?: boolean;
 }
 
 /**
@@ -1468,6 +1479,7 @@ export async function syncPosStockToLocalDb(
   }
 
   const quantitiesOnly = options?.quantitiesOnly ?? false;
+  const clearStaleCounts = options?.clearStaleCounts ?? false;
   const skipUnmatched =
     existingItems.length === 0
       ? false
@@ -1671,6 +1683,13 @@ export async function syncPosStockToLocalDb(
           : existing.sellingPrice;
 
       // PRODUCT.DBF syncs product quantities & updates cost, dayPrice, and sellingPrice (night price) whenever changed
+      const resolvedCountedQty = clearStaleCounts ? 0 : existing.countedQty;
+      const resolvedLocationCounts = clearStaleCounts ? undefined : existing.locationCounts;
+      const resolvedLastScannedAt = clearStaleCounts ? undefined : existing.lastScannedAt;
+      const staleCountCleared =
+        clearStaleCounts &&
+        (existing.countedQty > 0 || Boolean(existing.lastScannedAt) || Boolean(existing.locationCounts));
+
       const merged: InventoryItem = quantitiesOnly
         ? {
             ...existing,
@@ -1678,17 +1697,17 @@ export async function syncPosStockToLocalDb(
             cost: resolvedCost,
             dayPrice: resolvedDayPrice,
             sellingPrice: resolvedPrice,
-            countedQty: existing.countedQty,
-            locationCounts: existing.locationCounts,
-            lastScannedAt: existing.lastScannedAt,
+            countedQty: resolvedCountedQty,
+            locationCounts: resolvedLocationCounts,
+            lastScannedAt: resolvedLastScannedAt,
           }
         : {
             ...existing,
             expectedQty: nextExpectedQty,
-            // Strictly preserve physical count quantities and scan timestamps
-            countedQty: existing.countedQty,
-            locationCounts: existing.locationCounts,
-            lastScannedAt: existing.lastScannedAt,
+            // Preserve physical count quantities during active counts; clear stale ghosts when no count is active
+            countedQty: resolvedCountedQty,
+            locationCounts: resolvedLocationCounts,
+            lastScannedAt: resolvedLastScannedAt,
             name: resolvedName,
             size: posItem.size || existing.size,
             category: resolvedCategory,
@@ -1714,22 +1733,24 @@ export async function syncPosStockToLocalDb(
                 : existing.backroomCapacity,
           };
 
-      const itemChanged = quantitiesOnly
-        ? existing.expectedQty !== merged.expectedQty ||
-          existing.cost !== merged.cost ||
-          existing.dayPrice !== merged.dayPrice ||
-          existing.sellingPrice !== merged.sellingPrice
-        : existing.expectedQty !== merged.expectedQty ||
-          existing.name !== merged.name ||
-          existing.category !== merged.category ||
-          existing.vendor !== merged.vendor ||
-          existing.vendorSku !== merged.vendorSku ||
-          existing.cost !== merged.cost ||
-          existing.dayPrice !== merged.dayPrice ||
-          existing.sellingPrice !== merged.sellingPrice ||
-          existing.onOrderQty !== merged.onOrderQty ||
-          existing.minStock !== merged.minStock ||
-          (existing.alternateBarcodes?.length || 0) !== (merged.alternateBarcodes?.length || 0);
+      const itemChanged =
+        staleCountCleared ||
+        (quantitiesOnly
+          ? existing.expectedQty !== merged.expectedQty ||
+            existing.cost !== merged.cost ||
+            existing.dayPrice !== merged.dayPrice ||
+            existing.sellingPrice !== merged.sellingPrice
+          : existing.expectedQty !== merged.expectedQty ||
+            existing.name !== merged.name ||
+            existing.category !== merged.category ||
+            existing.vendor !== merged.vendor ||
+            existing.vendorSku !== merged.vendorSku ||
+            existing.cost !== merged.cost ||
+            existing.dayPrice !== merged.dayPrice ||
+            existing.sellingPrice !== merged.sellingPrice ||
+            existing.onOrderQty !== merged.onOrderQty ||
+            existing.minStock !== merged.minStock ||
+            (existing.alternateBarcodes?.length || 0) !== (merged.alternateBarcodes?.length || 0));
 
       catalogByKey.set(matchedCatalogKey, merged);
       if (itemChanged) {

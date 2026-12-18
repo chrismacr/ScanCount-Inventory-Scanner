@@ -19,6 +19,7 @@ import { getCounterName, saveCounterName } from './branding';
 const SESSIONS_STORAGE_KEY = 'scancount_sessions_v1';
 const ACTIVE_SESSION_ID_KEY = 'scancount_active_session_id';
 const FINALIZED_SESSIONS_LEDGER_KEY = 'scancount_finalized_sessions_v1';
+const DELETED_SESSIONS_TOMBSTONE_KEY = 'scancount_deleted_sessions_v1';
 export const HIDDEN_ACTIVE_SESSION_BACKUP_KEY = '__scancount_hidden_active_session_backup_v1';
 
 interface FinalizedLedgerEntry {
@@ -29,6 +30,55 @@ interface FinalizedLedgerEntry {
 }
 
 let cachedFinalizedLedger: Record<string, FinalizedLedgerEntry> | null = null;
+let cachedDeletedSessionIds: Record<string, string> | null = null;
+
+function loadDeletedSessionTombstones(): Record<string, string> {
+  if (cachedDeletedSessionIds !== null) {
+    return cachedDeletedSessionIds;
+  }
+  if (typeof window === 'undefined') {
+    cachedDeletedSessionIds = {};
+    return cachedDeletedSessionIds;
+  }
+  try {
+    const raw = localStorage.getItem(DELETED_SESSIONS_TOMBSTONE_KEY);
+    if (!raw) {
+      cachedDeletedSessionIds = {};
+      return cachedDeletedSessionIds;
+    }
+    const parsed = JSON.parse(raw);
+    const map: Record<string, string> =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    cachedDeletedSessionIds = map;
+    return map;
+  } catch {
+    cachedDeletedSessionIds = {};
+    return cachedDeletedSessionIds;
+  }
+}
+
+function recordDeletedSessionTombstone(sessionId: string): void {
+  if (!sessionId) return;
+  const next = { ...loadDeletedSessionTombstones(), [sessionId]: new Date().toISOString() };
+  cachedDeletedSessionIds = next;
+  if (typeof window === 'undefined') return;
+  const serialized = JSON.stringify(next);
+  try {
+    localStorage.setItem(DELETED_SESSIONS_TOMBSTONE_KEY, serialized);
+  } catch {
+    try {
+      freeLocalStorageSpaceForCriticalData('sales');
+      localStorage.setItem(DELETED_SESSIONS_TOMBSTONE_KEY, serialized);
+    } catch {
+      // Ignore quota errors
+    }
+  }
+}
+
+function isSessionDeleted(sessionId?: string | null): boolean {
+  if (!sessionId) return false;
+  return Boolean(loadDeletedSessionTombstones()[sessionId]);
+}
 
 function loadFinalizedSessionLedger(): Record<string, FinalizedLedgerEntry> {
   if (cachedFinalizedLedger !== null) {
@@ -155,6 +205,7 @@ interface StoredSessionPayload extends InventorySession {
   _compactPostedItems?: boolean;
   _itemsInIdb?: boolean;
   _postedItemsInIdb?: boolean;
+  _isBootPlaceholder?: boolean;
 }
 
 function hasItemCountProgress(item: InventoryItem): boolean {
@@ -563,6 +614,7 @@ export function resetSessionsCacheForReload(): void {
   }
   cachedSessions = null;
   cachedFinalizedLedger = null;
+  cachedDeletedSessionIds = null;
   hasReconciledWithIndexedDb = false;
   hasExplicitSessionMutation = false;
 }
@@ -729,7 +781,12 @@ export function loadAllSessions(): InventorySession[] {
               : parsedBackup && Array.isArray(parsedBackup.items)
               ? parsedBackup
               : null;
-          if (restoredSession && restoredSession.items.length > 0) {
+          if (
+            restoredSession &&
+            restoredSession.items.length > 0 &&
+            !isSessionFinalized(restoredSession) &&
+            !isSessionDeleted(restoredSession.id)
+          ) {
             const rehydrated = rehydrateSessionWithCatalog(
               restoredSession,
               existingCatalog,
@@ -746,15 +803,26 @@ export function loadAllSessions(): InventorySession[] {
       }
 
       if (existingCatalog.length > 0) {
-        const realSession: InventorySession = {
+        const hasKnownFinalizedHistory =
+          Object.keys(loadFinalizedSessionLedger()).length > 0;
+        const bootItems = hasKnownFinalizedHistory
+          ? existingCatalog.map((it) => ({
+              ...it,
+              countedQty: 0,
+              locationCounts: undefined,
+              lastScannedAt: undefined,
+            }))
+          : existingCatalog;
+        const realSession: StoredSessionPayload = {
           id: `session_existing_${Date.now()}`,
           name: formatDefaultCountName(),
           counterName: getCounterName() || undefined,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
           status: 'active',
-          items: existingCatalog,
+          items: bootItems,
           history: [],
+          _isBootPlaceholder: true,
         };
         // Keep in memory only until IndexedDB boot reconciliation confirms no existing sessions in IDB.
         // Do NOT overwrite ACTIVE_SESSION_ID_KEY in localStorage for synthetic boot placeholders.
@@ -762,7 +830,7 @@ export function loadAllSessions(): InventorySession[] {
         return [realSession];
       }
 
-      const cleanSession: InventorySession = {
+      const cleanSession: StoredSessionPayload = {
         id: `session_main_${Date.now()}`,
         name: formatDefaultCountName(),
         counterName: getCounterName() || undefined,
@@ -771,6 +839,7 @@ export function loadAllSessions(): InventorySession[] {
         status: 'active',
         items: [],
         history: [],
+        _isBootPlaceholder: true,
       };
       cachedSessions = [cleanSession];
       return [cleanSession];
@@ -871,13 +940,15 @@ export function reconcileSessionsWithIndexedDb(
 
   const registerSession = (candidate: InventorySession) => {
     if (!candidate || !candidate.id) return;
+    if (isSessionDeleted(candidate.id)) return;
     const candidatePayload = candidate as StoredSessionPayload;
     // Ignore auto-generated boot placeholder sessions when real sessions already exist in IndexedDB
     const isAutoBootPlaceholder =
-      (candidate.id.startsWith('session_existing_') || candidate.id.startsWith('session_main_')) &&
-      candidate.history.length === 0 &&
-      !isSessionFinalized(candidate) &&
-      !candidate.items.some((it) => hasItemCountProgress(it));
+      Boolean(candidatePayload._isBootPlaceholder) ||
+      ((candidate.id.startsWith('session_existing_') || candidate.id.startsWith('session_main_')) &&
+        candidate.history.length === 0 &&
+        !isSessionFinalized(candidate) &&
+        !candidate.items.some((it) => hasItemCountProgress(it)));
     if (isAutoBootPlaceholder && (sessionMap.size > 0 || idbSessions.length > 0)) {
       return;
     }
@@ -1027,6 +1098,7 @@ export function reconcileSessionsWithIndexedDb(
     const cleanForRehydrate: StoredSessionPayload = { ...(sess as StoredSessionPayload) };
     delete cleanForRehydrate._itemsInIdb;
     delete cleanForRehydrate._postedItemsInIdb;
+    delete cleanForRehydrate._isBootPlaceholder;
 
     const rehydrated = rehydrateSessionWithCatalog(
       cleanForRehydrate,
@@ -1252,6 +1324,7 @@ export function createNewSession(
 }
 
 export function deleteSession(id: string): InventorySession[] {
+  recordDeletedSessionTombstone(id);
   removeFinalizedSessionFromLedger(id);
   const sessions = loadAllSessions().filter((s) => s.id !== id);
   if (sessions.length > 0) {
@@ -1275,7 +1348,7 @@ export function deleteSession(id: string): InventorySession[] {
  */
 export function isCountSessionInProgress(session?: InventorySession | null): boolean {
   if (!session) return false;
-  if (Boolean(session.isPosted) || session.status === 'completed') return false;
+  if (isSessionFinalized(session)) return false;
 
   const hasProgress =
     (Array.isArray(session.items) && session.items.some((item) => hasItemCountProgress(item))) ||
