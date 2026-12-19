@@ -619,20 +619,80 @@ export function resetSessionsCacheForReload(): void {
   hasExplicitSessionMutation = false;
 }
 
+export const CATALOG_WORKSPACE_SESSION_ID = 'session_catalog_ workspace';
+
+/**
+ * Returns an in-memory-only catalog workspace session (never persisted as an active count)
+ * so Products, Receive Stock, Replenishment, Locations, and Reports work with 0 active counts.
+ */
+export function createCatalogWorkspaceSession(
+  catalogItems: InventoryItem[]
+): InventorySession {
+  const cleanItems: InventoryItem[] = (Array.isArray(catalogItems) ? catalogItems : []).map(
+    (item) =>
+      item && (item.countedQty > 0 || item.lastScannedAt || item.locationCounts)
+        ? {
+            ...item,
+            countedQty: 0,
+            locationCounts: undefined,
+            lastScannedAt: undefined,
+          }
+        : item
+  );
+  return {
+    id: CATALOG_WORKSPACE_SESSION_ID,
+    name: 'Catalog Workspace',
+    counterName: getCounterName() || undefined,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    status: 'active',
+    items: cleanItems,
+    history: [],
+  };
+}
+
+/**
+ * Returns true if the session is an empty synthetic boot placeholder or virtual catalog workspace
+ * that must never be persisted as a real count or shown under Resume Count.
+ */
+export function isEmptyBootPlaceholderSession(
+  session?: (Partial<InventorySession> & { _isBootPlaceholder?: boolean }) | null
+): boolean {
+  if (!session || !session.id) return false;
+  if (session.id === CATALOG_WORKSPACE_SESSION_ID) return true;
+  if (isSessionFinalized(session as InventorySession)) return false;
+
+  const items = Array.isArray(session.items) ? session.items : [];
+  const history = Array.isArray(session.history) ? session.history : [];
+  const hasProgress =
+    items.some((it) => hasItemCountProgress(it)) ||
+    history.some((h) => h && h.actionType !== 'finalize_counts' && h.actionType !== 'reset');
+
+  if (hasProgress) return false;
+  if (session._isBootPlaceholder) return true;
+
+  return (
+    session.id.startsWith('session_existing_') ||
+    session.id.startsWith('session_main_')
+  );
+}
+
 function flushSessionsToStorage(
   sessions: InventorySession[],
   options?: { skipIndexedDb?: boolean }
 ) {
-  const activeId =
+  const persistableSessions = sessions.filter((s) => !isEmptyBootPlaceholderSession(s));
+  const rawActiveId =
     typeof window !== 'undefined' ? localStorage.getItem(ACTIVE_SESSION_ID_KEY) || '' : '';
+  const activeId = persistableSessions.some((s) => s.id === rawActiveId) ? rawActiveId : '';
 
   // 0. Always record any finalized sessions in the tiny dedicated ledger FIRST
-  syncFinalizedLedgerFromSessions(sessions);
+  syncFinalizedLedgerFromSessions(persistableSessions);
 
   // 1. Always persist full sessions to IndexedDB (no 5MB limit),
   //    UNLESS explicitly skipped (e.g. during initial boot before IndexedDB has been read).
   if (!options?.skipIndexedDb) {
-    saveSessionsToIndexedDb(sessions, activeId).catch((err) => {
+    saveSessionsToIndexedDb(persistableSessions, activeId).catch((err) => {
       console.warn('Error saving sessions to IndexedDB:', err);
     });
   }
@@ -641,7 +701,7 @@ function flushSessionsToStorage(
 
   // 2. Persist to localStorage using 3-tier quota-proof compaction + mirror reclamation
   //    so finalized status (isPosted: true, status: 'completed') is NEVER lost to QuotaExceededError.
-  const totalItemEntries = sessions.reduce(
+  const totalItemEntries = persistableSessions.reduce(
     (sum, s) =>
       sum +
       (Array.isArray(s.items) ? s.items.length : 0) +
@@ -652,35 +712,35 @@ function flushSessionsToStorage(
   const writeCompactFallback = () => {
     // Tier 1: Slim item deltas (85% smaller per item)
     try {
-      const compact = buildCompactSessionsForLocalStorage(sessions);
+      const compact = buildCompactSessionsForLocalStorage(persistableSessions);
       localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(compact));
       return true;
     } catch {
       // Tier 2: Drop hidden backup and defer finalized postedItems to IndexedDB while preserving active deltas & all finalized flags
       try {
         localStorage.removeItem(HIDDEN_ACTIVE_SESSION_BACKUP_KEY);
-        const tier2: StoredSessionPayload[] = buildCompactSessionsForLocalStorage(sessions).map(
-          (s) => {
-            const finalized = isSessionFinalized(s);
-            return {
-              ...s,
-              ...(finalized
-                ? {
-                    items: [],
-                    postedItems: undefined,
-                    _compactItems: true,
-                    _postedItemsInIdb: true,
-                  }
-                : {}),
-              history: Array.isArray(s.history) ? s.history.slice(0, 50) : [],
-            };
-          }
-        );
+        const tier2: StoredSessionPayload[] = buildCompactSessionsForLocalStorage(
+          persistableSessions
+        ).map((s) => {
+          const finalized = isSessionFinalized(s);
+          return {
+            ...s,
+            ...(finalized
+              ? {
+                  items: [],
+                  postedItems: undefined,
+                  _compactItems: true,
+                  _postedItemsInIdb: true,
+                }
+              : {}),
+            history: Array.isArray(s.history) ? s.history.slice(0, 50) : [],
+          };
+        });
         localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(tier2));
         return true;
       } catch {
         // Tier 3: Ultra-tiny metadata-only ledger (< 500 bytes/session) — reclaim redundant mirrors if needed
-        const tier3: StoredSessionPayload[] = sessions.map((s) => {
+        const tier3: StoredSessionPayload[] = persistableSessions.map((s) => {
           const finalized = isSessionFinalized(s);
           return {
             id: s.id,
@@ -732,7 +792,7 @@ function flushSessionsToStorage(
   }
 
   try {
-    localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(sessions));
+    localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(persistableSessions));
   } catch {
     writeCompactFallback();
   }
@@ -785,7 +845,9 @@ export function loadAllSessions(): InventorySession[] {
             restoredSession &&
             restoredSession.items.length > 0 &&
             !isSessionFinalized(restoredSession) &&
-            !isSessionDeleted(restoredSession.id)
+            !isSessionDeleted(restoredSession.id) &&
+            !isEmptyBootPlaceholderSession(restoredSession) &&
+            restoredSession.items.some((it) => hasItemCountProgress(it))
           ) {
             const rehydrated = rehydrateSessionWithCatalog(
               restoredSession,
@@ -802,47 +864,10 @@ export function loadAllSessions(): InventorySession[] {
         // Ignore malformed backup and fall through
       }
 
-      if (existingCatalog.length > 0) {
-        const hasKnownFinalizedHistory =
-          Object.keys(loadFinalizedSessionLedger()).length > 0;
-        const bootItems = hasKnownFinalizedHistory
-          ? existingCatalog.map((it) => ({
-              ...it,
-              countedQty: 0,
-              locationCounts: undefined,
-              lastScannedAt: undefined,
-            }))
-          : existingCatalog;
-        const realSession: StoredSessionPayload = {
-          id: `session_existing_${Date.now()}`,
-          name: formatDefaultCountName(),
-          counterName: getCounterName() || undefined,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-          status: 'active',
-          items: bootItems,
-          history: [],
-          _isBootPlaceholder: true,
-        };
-        // Keep in memory only until IndexedDB boot reconciliation confirms no existing sessions in IDB.
-        // Do NOT overwrite ACTIVE_SESSION_ID_KEY in localStorage for synthetic boot placeholders.
-        cachedSessions = [realSession];
-        return [realSession];
-      }
-
-      const cleanSession: StoredSessionPayload = {
-        id: `session_main_${Date.now()}`,
-        name: formatDefaultCountName(),
-        counterName: getCounterName() || undefined,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        status: 'active',
-        items: [],
-        history: [],
-        _isBootPlaceholder: true,
-      };
-      cachedSessions = [cleanSession];
-      return [cleanSession];
+      // Never fabricate a synthetic active count on boot when no persisted counts exist;
+      // getActiveSession() supplies the in-memory catalog workspace instead.
+      cachedSessions = [];
+      return [];
     }
 
     const sessions = JSON.parse(raw) as StoredSessionPayload[];
@@ -850,27 +875,30 @@ export function loadAllSessions(): InventorySession[] {
       cachedSessions = [];
       return cachedSessions;
     }
-    const cleanedSessions = sessions.map((session) => {
-      const origItems = Array.isArray(session.items) ? session.items : [];
-      const filteredItems = origItems.filter((item) => item && !isPlaceholderItemSku(item.sku));
-      const origPosted = Array.isArray(session.postedItems) ? session.postedItems : undefined;
-      const filteredPosted = origPosted
-        ? origPosted.filter((item) => item && !isPlaceholderItemSku(item.sku))
-        : undefined;
+    const cleanedSessions = sessions
+      .filter((session) => session && session.id && !isSessionDeleted(session.id))
+      .map((session) => {
+        const origItems = Array.isArray(session.items) ? session.items : [];
+        const filteredItems = origItems.filter((item) => item && !isPlaceholderItemSku(item.sku));
+        const origPosted = Array.isArray(session.postedItems) ? session.postedItems : undefined;
+        const filteredPosted = origPosted
+          ? origPosted.filter((item) => item && !isPlaceholderItemSku(item.sku))
+          : undefined;
 
-      const baseSession: StoredSessionPayload = {
-        ...session,
-        items: filteredItems,
-        ...(filteredPosted ? { postedItems: filteredPosted } : {}),
-      };
+        const baseSession: StoredSessionPayload = {
+          ...session,
+          items: filteredItems,
+          ...(filteredPosted ? { postedItems: filteredPosted } : {}),
+        };
 
-      const rehydrated = rehydrateSessionWithCatalog(
-        baseSession,
-        existingCatalog,
-        true
-      );
-      return rehydrated.session;
-    });
+        const rehydrated = rehydrateSessionWithCatalog(
+          baseSession,
+          existingCatalog,
+          true
+        );
+        return rehydrated.session;
+      })
+      .filter((session) => !isEmptyBootPlaceholderSession(session));
     // CRITICAL: Never write back to IndexedDB during synchronous boot loadAllSessions()!
     // Writing here would race ahead of loadSessionsFromIndexedDb() and overwrite newer/finalized
     // IndexedDB sessions with a stale localStorage copy. Reconciled persistence happens in
@@ -942,14 +970,8 @@ export function reconcileSessionsWithIndexedDb(
     if (!candidate || !candidate.id) return;
     if (isSessionDeleted(candidate.id)) return;
     const candidatePayload = candidate as StoredSessionPayload;
-    // Ignore auto-generated boot placeholder sessions when real sessions already exist in IndexedDB
-    const isAutoBootPlaceholder =
-      Boolean(candidatePayload._isBootPlaceholder) ||
-      ((candidate.id.startsWith('session_existing_') || candidate.id.startsWith('session_main_')) &&
-        candidate.history.length === 0 &&
-        !isSessionFinalized(candidate) &&
-        !candidate.items.some((it) => hasItemCountProgress(it)));
-    if (isAutoBootPlaceholder && (sessionMap.size > 0 || idbSessions.length > 0)) {
+    // Never keep empty auto-generated boot placeholder sessions or the virtual catalog workspace
+    if (isEmptyBootPlaceholderSession(candidatePayload)) {
       return;
     }
 
@@ -1063,17 +1085,15 @@ export function reconcileSessionsWithIndexedDb(
     .filter(Boolean);
 
   if (mergedSessions.length === 0) {
-    const fallbackSession: InventorySession = {
-      id: `session_existing_${Date.now()}`,
-      name: formatDefaultCountName(),
-      counterName: getCounterName() || undefined,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      status: 'active',
-      items: dbItems,
-      history: [],
+    // No real counts exist (active or finalized): clean storage of any stale empty boot
+    // placeholders and return an in-memory catalog workspace so 0 active counts are shown.
+    setActiveSessionId('');
+    saveAllSessions([], true);
+    return {
+      sessions: [],
+      activeSession: createCatalogWorkspaceSession(dbItems),
+      recoveredCountedSkus: 0,
     };
-    mergedSessions = [fallbackSession];
   }
 
   const storedActiveId = getActiveSessionId();
@@ -1149,18 +1169,8 @@ export function getActiveSession(): InventorySession {
   if (found) return found;
   if (sessions.length > 0) return sessions[0];
 
-  // If no count sessions are currently in progress, return an in-memory catalog holder
-  const existingCatalog = getLocalProductsSync();
-  return {
-    id: 'session_catalog_ workspace',
-    name: formatDefaultCountName(),
-    counterName: getCounterName() || undefined,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    status: 'active',
-    items: existingCatalog,
-    history: [],
-  };
+  // If no count sessions exist yet, return an in-memory catalog workspace holder
+  return createCatalogWorkspaceSession(getLocalProductsSync());
 }
 
 export interface UpdateSessionOptions {
@@ -1239,7 +1249,7 @@ export function updateSession(
   if (index >= 0) {
     sessions[index] = sessionWithTime;
     saveAllSessions(sessions, immediateSave);
-  } else if (updated.id !== 'session_catalog_ workspace') {
+  } else if (!isEmptyBootPlaceholderSession(updated)) {
     sessions.unshift(sessionWithTime);
     saveAllSessions(sessions, immediateSave);
   }

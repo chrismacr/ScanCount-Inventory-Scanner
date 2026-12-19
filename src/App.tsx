@@ -23,6 +23,7 @@ import {
   recordFinalizedSessionInLedger,
   resetSessionsCacheForReload,
   formatDefaultCountName,
+  createCatalogWorkspaceSession,
 } from './utils/storage';
 import {
   auth,
@@ -287,7 +288,7 @@ export default function App() {
       try {
         const currentSession = activeSessionRef.current;
         if (!currentSession) return;
-        if (isSessionFinalized(currentSession)) {
+        if (isSessionFinalized(currentSession) || !isCountSessionInProgress(currentSession)) {
           window.localStorage.removeItem(HIDDEN_ACTIVE_SESSION_BACKUP_KEY);
           return;
         }
@@ -414,12 +415,13 @@ export default function App() {
         }
       });
 
-      const currentIsFinalized = isSessionFinalized(currentSession);
+      const shouldZeroCounts =
+        isSessionFinalized(currentSession) || !isCountSessionInProgress(currentSession);
       const syncedSessionItems = currentSession.items.map((sessionItem) => {
         const key = (sessionItem.sku || '').trim().toLowerCase();
         const updatedDbItem = bySku.get(key);
         if (!updatedDbItem) {
-          return currentIsFinalized
+          return shouldZeroCounts
             ? {
                 ...sessionItem,
                 countedQty: 0,
@@ -432,9 +434,9 @@ export default function App() {
         return {
           ...updatedDbItem,
           id: sessionItem.id,
-          countedQty: currentIsFinalized ? 0 : sessionItem.countedQty,
-          locationCounts: currentIsFinalized ? undefined : sessionItem.locationCounts,
-          lastScannedAt: currentIsFinalized ? undefined : sessionItem.lastScannedAt,
+          countedQty: shouldZeroCounts ? 0 : sessionItem.countedQty,
+          locationCounts: shouldZeroCounts ? undefined : sessionItem.locationCounts,
+          lastScannedAt: shouldZeroCounts ? undefined : sessionItem.lastScannedAt,
         };
       });
 
@@ -610,10 +612,12 @@ export default function App() {
    */
   const ensureActiveCountSessionForScanning = (): InventorySession => {
     const current = activeSessionRef.current || activeSession;
-    if (!isSessionFinalized(current)) {
+    if (!isSessionFinalized(current) && isCountSessionInProgress(current)) {
       return current;
     }
-    const existingActive = loadAllSessions().find((s) => !isSessionFinalized(s));
+    const existingActive = loadAllSessions().find(
+      (s) => !isSessionFinalized(s) && isCountSessionInProgress(s)
+    );
     if (existingActive) {
       handleSelectSession(existingActive.id);
       return existingActive;
@@ -1004,17 +1008,15 @@ export default function App() {
       };
       handleUpdateSession(updated);
     } else {
-      // Replace — never un-finalize a finalized Past Count; create a fresh active session instead
+      // Replace — never un-finalize a finalized Past Count or create a phantom active count;
+      // refresh the in-memory catalog workspace instead.
       if (isSessionFinalized(activeSession)) {
-        const created = createNewSession(
-          sessionName || formatDefaultCountName(),
-          syncedIncomingItems
-        );
-        targetSessionId = created.id;
-        targetSessionName = created.name;
-        activeSessionRef.current = created;
+        const workspace = createCatalogWorkspaceSession(syncedIncomingItems);
+        targetSessionId = workspace.id;
+        targetSessionName = workspace.name;
+        activeSessionRef.current = workspace;
         setSessions(loadAllSessions());
-        setActiveSession(created);
+        setActiveSession(workspace);
       } else {
         const updated: InventorySession = {
           ...activeSession,
@@ -1093,8 +1095,11 @@ export default function App() {
       createdAt: activeSession.createdAt,
     };
 
-    if (summary.targetField === 'counted' && isSessionFinalized(activeSession)) {
-      // Never un-finalize an existing Past Count when uploading new counted quantities
+    if (
+      summary.targetField === 'counted' &&
+      (isSessionFinalized(activeSession) || !isCountSessionInProgress(activeSession))
+    ) {
+      // Never un-finalize an existing Past Count or write counts to the virtual catalog workspace
       const created = createNewSession(formatDefaultCountName(), finalItems);
       const populated: InventorySession = {
         ...created,
@@ -1555,10 +1560,10 @@ export default function App() {
     const allSkus = activeSession.items.map((i) => i.sku).filter(Boolean);
 
     if (isSessionFinalized(activeSession)) {
-      const freshEmpty = createNewSession(formatDefaultCountName(), []);
-      activeSessionRef.current = freshEmpty;
+      const freshWorkspace = createCatalogWorkspaceSession([]);
+      activeSessionRef.current = freshWorkspace;
       setSessions(loadAllSessions());
-      setActiveSession(freshEmpty);
+      setActiveSession(freshWorkspace);
     } else {
       const updatedSession: InventorySession = {
         ...activeSession,

@@ -41,7 +41,11 @@ import {
   saveCounterName,
   buildExportedCountsFileName,
 } from '../utils/branding';
-import { formatDefaultCountName, isSessionFinalized } from '../utils/storage';
+import {
+  formatDefaultCountName,
+  isSessionFinalized,
+  isCountSessionInProgress,
+} from '../utils/storage';
 import { AppTopBar } from './AppTopBar';
 import {
   ExportScope,
@@ -681,10 +685,12 @@ export function CountScreen({
    * If the current session is finalized, switch to an existing unfinalized count or create a new one.
    */
   const getWritableSessionForCount = (): InventorySession => {
-    if (!isSessionFinalized(session)) {
+    if (!isSessionFinalized(session) && isCountSessionInProgress(session)) {
       return session;
     }
-    const existingActive = allSessions.find((s) => !isSessionFinalized(s));
+    const existingActive = allSessions.find(
+      (s) => !isSessionFinalized(s) && isCountSessionInProgress(s)
+    );
     if (existingActive) {
       onSelectSession(existingActive.id);
       return existingActive;
@@ -1185,7 +1191,7 @@ export function CountScreen({
 
   // Separate Active (in-progress) vs Past (finalized/posted) counts
   const activeSessions = React.useMemo(
-    () => allSessions.filter((s) => !isSessionFinalized(s)),
+    () => allSessions.filter((s) => !isSessionFinalized(s) && isCountSessionInProgress(s)),
     [allSessions]
   );
 
@@ -1208,9 +1214,12 @@ export function CountScreen({
   }, [pastSessions, pastSearchQuery]);
 
   const filteredExportSessions = React.useMemo(() => {
+    const validSessions = allSessions.filter(
+      (s) => isSessionFinalized(s) || isCountSessionInProgress(s)
+    );
     const q = exportSearchQuery.trim().toLowerCase();
-    if (!q) return allSessions;
-    return allSessions.filter((s) => s.name.toLowerCase().includes(q));
+    if (!q) return validSessions;
+    return validSessions.filter((s) => s.name.toLowerCase().includes(q));
   }, [allSessions, exportSearchQuery]);
 
   const inspectingSession = React.useMemo(
