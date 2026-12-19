@@ -27,6 +27,11 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  Download,
+  RefreshCw,
+  Loader2,
+  ShieldAlert,
+  Settings2,
 } from 'lucide-react';
 import {
   DEFAULT_LOGO_URL,
@@ -72,11 +77,29 @@ import {
   APP_APK_FILENAME,
   APP_TARGET_SDK,
   APP_SIGNING_CHANNEL,
+  APP_GITHUB_REPO,
   RELEASE_NOTES_HISTORY,
   ReleaseCategoryKey,
   formatVersionReleaseNotesMarkdown,
   formatAllReleaseNotesMarkdown,
 } from '../utils/version';
+import {
+  UpdateCheckResult,
+  UpdateDownloadProgress,
+  checkForGitHubUpdates,
+  getConfiguredGitHubRepo,
+  getInstalledAppVersionInfo,
+  getLastUpdateCheckTimestamp,
+  isNativeAndroidUpdaterAvailable,
+  openGitHubReleasePage,
+  openNativeInstallUnknownAppsSettings,
+  retryPendingNativeApkInstall,
+  saveGitHubRepoOverride,
+  startApkUpdateInstall,
+  subscribeToNativeUpdateProgress,
+  formatBytes,
+  extractReleaseSummaryLines,
+} from '../services/appUpdater';
 
 export type SettingsSubPage =
   | 'hub'
@@ -86,6 +109,7 @@ export type SettingsSubPage =
   | 'vendors'
   | 'audio'
   | 'database'
+  | 'updates'
   | 'releases';
 
 interface SettingsScreenProps {
@@ -189,6 +213,153 @@ export function SettingsScreen({
   const [bannerMsg, setBannerMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [releaseCategoryFilter, setReleaseCategoryFilter] = useState<'all' | ReleaseCategoryKey>('all');
   const [copiedReleaseKey, setCopiedReleaseKey] = useState<string | null>(null);
+
+  // GitHub App Updates state
+  const installedVersionInfo = React.useMemo(() => getInstalledAppVersionInfo(), []);
+  const isNativeAndroidUpdater = React.useMemo(() => isNativeAndroidUpdaterAvailable(), []);
+  const [githubRepo, setGithubRepo] = useState<string>(() => getConfiguredGitHubRepo());
+  const [githubRepoInput, setGithubRepoInput] = useState<string>(() => getConfiguredGitHubRepo());
+  const [isEditingGithubRepo, setIsEditingGithubRepo] = useState<boolean>(
+    () => !getConfiguredGitHubRepo()
+  );
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState<boolean>(false);
+  const [updateCheckResult, setUpdateCheckResult] = useState<UpdateCheckResult | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [lastUpdateCheckAt, setLastUpdateCheckAt] = useState<string | null>(() =>
+    getLastUpdateCheckTimestamp()
+  );
+  const [downloadProgress, setDownloadProgress] = useState<UpdateDownloadProgress>({
+    phase: 'idle',
+    progress: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    message: '',
+  });
+
+  useEffect(() => {
+    return subscribeToNativeUpdateProgress((progress) => {
+      setDownloadProgress(progress);
+      if (progress.phase === 'error') {
+        soundFx.playNotFound();
+        showFeedback(progress.message || 'Update download failed.', 'error');
+      } else if (progress.phase === 'installing') {
+        soundFx.playCountConfirmed();
+      }
+    });
+  }, []);
+
+  const handleCheckForUpdates = async (repoOverride?: string) => {
+    soundFx.playKeyClick();
+    const targetRepo = (repoOverride ?? githubRepo).trim();
+    if (!targetRepo) {
+      setIsEditingGithubRepo(true);
+      setUpdateError(
+        'Enter your GitHub repository (owner/repo) below so ScanCount can check GitHub Releases.'
+      );
+      return;
+    }
+
+    setIsCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const result = await checkForGitHubUpdates(targetRepo);
+      setUpdateCheckResult(result);
+      setLastUpdateCheckAt(result.checkedAt);
+      if (result.status === 'update_available') {
+        soundFx.playCountConfirmed();
+        showFeedback(result.message, 'success');
+      } else {
+        showFeedback(result.message, 'success');
+      }
+    } catch (err: unknown) {
+      soundFx.playNotFound();
+      const message =
+        err instanceof Error ? err.message : 'Failed to check GitHub for updates.';
+      setUpdateError(message);
+      showFeedback(message, 'error');
+    } finally {
+      setIsCheckingUpdate(false);
+    }
+  };
+
+  const handleSaveGithubRepo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    soundFx.playKeyClick();
+    const trimmed = githubRepoInput.trim();
+    if (!trimmed) {
+      saveGitHubRepoOverride('');
+      const fallback = getConfiguredGitHubRepo();
+      setGithubRepo(fallback);
+      setGithubRepoInput(fallback);
+      setIsEditingGithubRepo(!fallback);
+      setUpdateError(null);
+      showFeedback(
+        fallback
+          ? `Restored build default repository (${fallback}).`
+          : 'Cleared GitHub repository setting.',
+        'success'
+      );
+      return;
+    }
+    const saved = saveGitHubRepoOverride(trimmed);
+    if (!saved) {
+      soundFx.playNotFound();
+      setUpdateError('Please enter a valid GitHub repository like owner/repo or a https://github.com/owner/repo URL.');
+      return;
+    }
+    setGithubRepo(saved);
+    setGithubRepoInput(saved);
+    setIsEditingGithubRepo(false);
+    setUpdateError(null);
+    await handleCheckForUpdates(saved);
+  };
+
+  const handleInstallUpdate = () => {
+    if (!updateCheckResult?.latest) return;
+    soundFx.playKeyClick();
+    setUpdateError(null);
+
+    if (isNativeAndroidUpdater) {
+      setDownloadProgress({
+        phase: 'downloading',
+        progress: 0,
+        downloadedBytes: 0,
+        totalBytes: updateCheckResult.latest.apkAsset?.size || 0,
+        message: 'Starting download from GitHub Releases...',
+      });
+    }
+
+    const res = startApkUpdateInstall(updateCheckResult.latest);
+    if (!res.started) {
+      soundFx.playNotFound();
+      const msg = res.error || 'Could not start APK download.';
+      setUpdateError(msg);
+      setDownloadProgress({
+        phase: 'error',
+        progress: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        message: msg,
+      });
+      showFeedback(msg, 'error');
+      return;
+    }
+
+    if (res.mode === 'web') {
+      soundFx.playCountConfirmed();
+      showFeedback(
+        `Downloading ${updateCheckResult.latest.apkAsset?.name || 'ScanCount APK'} from GitHub...`,
+        'success'
+      );
+    }
+  };
+
+  const handleOpenUpdatesAndCheck = () => {
+    handleOpenSubPage('updates');
+    if (githubRepo && !isCheckingUpdate) {
+      void handleCheckForUpdates(githubRepo);
+    }
+  };
 
   const handleCopyReleaseText = (text: string, key: string, label: string) => {
     soundFx.playKeyClick();
@@ -610,6 +781,8 @@ export function SettingsScreen({
       ? 'Scanner Audio'
       : activeSubPage === 'database'
       ? 'Database'
+      : activeSubPage === 'updates'
+      ? 'App Updates'
       : activeSubPage === 'releases'
       ? 'Release Notes'
       : 'Settings';
@@ -903,7 +1076,47 @@ export function SettingsScreen({
                   <ChevronRight className="w-5 h-5 text-slate-400 group-hover:text-emerald-400 transition-colors" />
                 </div>
               </button>
-              {/* 5. Release Notes & Version History Button */}
+              {/* 5. App Updates (GitHub Releases) Button */}
+              <button
+                type="button"
+                onClick={() => handleOpenSubPage('updates')}
+                className="w-full p-5 sm:p-6 rounded-2xl sm:rounded-3xl bg-slate-900 hover:bg-slate-800/90 border border-slate-800 hover:border-emerald-400/50 text-left transition-all cursor-pointer flex items-center justify-between gap-4 group shadow-sm"
+              >
+                <div className="flex items-start gap-4 min-w-0">
+                  <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0 group-hover:bg-emerald-500 group-hover:text-slate-950 transition-colors">
+                    <Download className="w-6 h-6" />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-base sm:text-lg font-extrabold text-white group-hover:text-emerald-300 transition-colors">
+                        App Updates
+                      </h3>
+                      {updateCheckResult?.status === 'update_available' && updateCheckResult.latest && (
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 font-mono text-[11px] font-bold">
+                          {updateCheckResult.latest.tagName} Ready
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                      Check GitHub Releases for newer ScanCount versions, verify APK SHA-256 checksums, and download or install updates in place.
+                    </p>
+                    <div className="pt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-mono text-slate-400">
+                      <span className="text-emerald-300 font-semibold">
+                        Installed: {installedVersionInfo.versionTag} (Build #{installedVersionInfo.buildNumber})
+                      </span>
+                      <span aria-hidden="true">&bull;</span>
+                      <span className="truncate max-w-[220px]">
+                        {githubRepo ? githubRepo : 'Tap to set GitHub repository'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <div className="w-9 h-9 rounded-xl bg-slate-950 border border-slate-800 group-hover:border-emerald-400/40 flex items-center justify-center shrink-0">
+                  <ChevronRight className="w-5 h-5 text-slate-400 group-hover:text-emerald-400 transition-colors" />
+                </div>
+              </button>
+
+              {/* 6. Release Notes & Version History Button */}
               <button
                 type="button"
                 onClick={() => handleOpenSubPage('releases')}
@@ -922,7 +1135,7 @@ export function SettingsScreen({
                     </p>
                     <div className="pt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-mono text-slate-400">
                       <span className="text-amber-300 font-semibold">
-                        Current: {APP_VERSION_TAG} (Build #{APP_BUILD_NUMBER})
+                        Current: {installedVersionInfo.versionTag} (Build #{installedVersionInfo.buildNumber})
                       </span>
                       <span aria-hidden="true">&bull;</span>
                       <span>{RELEASE_NOTES_HISTORY.length} Documented Releases</span>
@@ -940,27 +1153,35 @@ export function SettingsScreen({
               <div className="space-y-1">
                 <div className="flex items-center gap-2 flex-wrap text-xs font-mono text-slate-400">
                   <span className="font-sans font-extrabold text-white">
-                    App Version {APP_VERSION_TAG}
+                    App Version {installedVersionInfo.versionTag}
                   </span>
                   <span aria-hidden="true">&bull;</span>
                   <span className="text-amber-300 font-bold tabular-nums">
-                    Build #{APP_BUILD_NUMBER}
+                    Build #{installedVersionInfo.buildNumber}
                   </span>
                   <span aria-hidden="true">&bull;</span>
                   <span className="text-slate-300">{APP_PACKAGE_ID}</span>
                 </div>
                 <p className="text-[11px] text-slate-400 leading-relaxed">
-                  Each GitHub push publishes a versioned release (<span className="font-mono text-slate-300">{APP_APK_FILENAME}</span>) with automatic commit logs and SHA-256 verification.
+                  Each GitHub push publishes a signed release (<span className="font-mono text-slate-300">{APP_APK_FILENAME}</span>) with automatic commit logs and SHA-256 verification.
                 </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleOpenUpdatesAndCheck}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-md shadow-emerald-500/15"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
+                  <span>Check for Updates</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => handleOpenSubPage('releases')}
                   className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <FileText className="w-3.5 h-3.5" />
-                  <span>View Release Notes</span>
+                  <span>Release Notes</span>
                 </button>
               </div>
             </div>
@@ -2283,6 +2504,403 @@ export function SettingsScreen({
               </button>
             </div>
           </section>
+        )}
+
+        {/* SUB-PAGE: APP UPDATES (GITHUB RELEASES) */}
+        {activeSubPage === 'updates' && (
+          <div className="space-y-5">
+            {/* Installed Version & Update Check Card */}
+            <section className="bg-slate-900 border border-slate-800 rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3.5">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-xs font-mono text-emerald-400">
+                    <span>GitHub Releases Updater</span>
+                    <span aria-hidden="true">&bull;</span>
+                    <span>{isNativeAndroidUpdater ? 'Android Direct Install' : 'Browser APK Download'}</span>
+                  </div>
+                  <h2 className="text-base sm:text-lg font-extrabold text-white">
+                    Check &amp; Install App Updates
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-2xl">
+                    Pulls the latest signed release directly from GitHub Releases and installs it over your existing app without losing your offline catalog, counts, or settings.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={
+                    isCheckingUpdate ||
+                    downloadProgress.phase === 'downloading' ||
+                    downloadProgress.phase === 'verifying'
+                  }
+                  onClick={() => void handleCheckForUpdates()}
+                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed active:scale-95 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 self-start shadow-md shadow-emerald-500/20"
+                >
+                  {isCheckingUpdate ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-4 h-4 stroke-[2.3]" />
+                  )}
+                  <span>{isCheckingUpdate ? 'Checking GitHub...' : 'Check for Updates'}</span>
+                </button>
+              </div>
+
+              {/* Installed Build Summary */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800/90 space-y-1">
+                  <span className="text-slate-400 block">Currently Installed</span>
+                  <div className="font-mono font-bold text-white tabular-nums">
+                    {installedVersionInfo.versionTag} &middot; Build #{installedVersionInfo.buildNumber}
+                  </div>
+                  {lastUpdateCheckAt && (
+                    <span className="text-[11px] text-slate-400 block">
+                      Last checked {new Date(lastUpdateCheckAt).toLocaleString()}
+                    </span>
+                  )}
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800/90 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">GitHub Repository</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundFx.playKeyClick();
+                        setGithubRepoInput(githubRepo);
+                        setIsEditingGithubRepo((prev) => !prev);
+                      }}
+                      className="text-[11px] font-bold text-sky-400 hover:text-sky-300 flex items-center gap-1 cursor-pointer"
+                    >
+                      <Settings2 className="w-3 h-3" />
+                      <span>{isEditingGithubRepo ? 'Close' : githubRepo ? 'Change' : 'Configure'}</span>
+                    </button>
+                  </div>
+                  <div className="font-mono font-bold text-amber-300 truncate">
+                    {githubRepo || 'Not configured yet'}
+                  </div>
+                  {APP_GITHUB_REPO && githubRepo === APP_GITHUB_REPO && (
+                    <span className="text-[11px] text-slate-400 block">
+                      Auto-linked from GitHub Actions build
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Optional Repository Configuration Form */}
+              {isEditingGithubRepo && (
+                <form
+                  onSubmit={(e) => void handleSaveGithubRepo(e)}
+                  className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3"
+                >
+                  <div className="space-y-0.5">
+                    <label
+                      htmlFor="github-repo-input"
+                      className="text-xs font-extrabold text-white block"
+                    >
+                      GitHub Repository (public repo)
+                    </label>
+                    <p className="text-[11px] text-slate-400">
+                      Enter <span className="font-mono text-slate-300">owner/repo</span> or paste the full GitHub repository URL. APKs built by GitHub Actions populate this automatically.
+                    </p>
+                  </div>
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                    <input
+                      id="github-repo-input"
+                      type="text"
+                      value={githubRepoInput}
+                      onChange={(e) => setGithubRepoInput(e.target.value)}
+                      placeholder="username/scancount-app"
+                      className="flex-1 px-3.5 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-sm font-mono text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400"
+                    />
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="submit"
+                        disabled={isCheckingUpdate}
+                        className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-extrabold text-xs transition-colors cursor-pointer flex-1 sm:flex-initial"
+                      >
+                        Save &amp; Check
+                      </button>
+                      {APP_GITHUB_REPO && githubRepo !== APP_GITHUB_REPO && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundFx.playKeyClick();
+                            saveGitHubRepoOverride('');
+                            setGithubRepo(APP_GITHUB_REPO);
+                            setGithubRepoInput(APP_GITHUB_REPO);
+                            setIsEditingGithubRepo(false);
+                          }}
+                          className="min-h-[42px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs cursor-pointer"
+                        >
+                          Use Build Default
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </form>
+              )}
+
+              {/* Error Banner */}
+              {updateError && (
+                <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/35 text-rose-200 text-xs flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{updateError}</span>
+                </div>
+              )}
+            </section>
+
+            {/* Update Check Result Card */}
+            {updateCheckResult && (
+              <section
+                className={`rounded-2xl sm:rounded-3xl p-4 sm:p-6 border space-y-4 ${
+                  updateCheckResult.status === 'update_available'
+                    ? 'bg-emerald-500/5 border-emerald-500/40'
+                    : 'bg-slate-900 border-slate-800'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div
+                      className={`w-11 h-11 rounded-2xl border flex items-center justify-center shrink-0 ${
+                        updateCheckResult.status === 'update_available'
+                          ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-400'
+                          : updateCheckResult.status === 'up_to_date'
+                          ? 'bg-sky-500/15 border-sky-500/35 text-sky-400'
+                          : 'bg-amber-500/15 border-amber-500/35 text-amber-400'
+                      }`}
+                    >
+                      {updateCheckResult.status === 'update_available' ? (
+                        <Download className="w-5 h-5" />
+                      ) : updateCheckResult.status === 'up_to_date' ? (
+                        <CheckCircle2 className="w-5 h-5" />
+                      ) : (
+                        <AlertCircle className="w-5 h-5" />
+                      )}
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <h3 className="text-base font-extrabold text-white">
+                        {updateCheckResult.status === 'update_available' && updateCheckResult.latest
+                          ? `Update Available: ${updateCheckResult.latest.tagName}`
+                          : updateCheckResult.status === 'up_to_date'
+                          ? 'You Are Up to Date'
+                          : 'No Releases Published Yet'}
+                      </h3>
+                      <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                        {updateCheckResult.message}
+                      </p>
+                      {updateCheckResult.latest && (
+                        <div className="pt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-mono text-slate-400">
+                          {updateCheckResult.latest.apkAsset && (
+                            <>
+                              <span className="text-amber-300 font-semibold">
+                                {updateCheckResult.latest.apkAsset.name}
+                              </span>
+                              <span aria-hidden="true">&bull;</span>
+                              <span>{formatBytes(updateCheckResult.latest.apkAsset.size)}</span>
+                            </>
+                          )}
+                          {updateCheckResult.latest.publishedAt && (
+                            <>
+                              <span aria-hidden="true">&bull;</span>
+                              <span>
+                                Published {new Date(updateCheckResult.latest.publishedAt).toLocaleDateString()}
+                              </span>
+                            </>
+                          )}
+                          {updateCheckResult.latest.expectedSha256 && (
+                            <>
+                              <span aria-hidden="true">&bull;</span>
+                              <span className="text-emerald-300">SHA-256 Verified</span>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {updateCheckResult.latest && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {updateCheckResult.latest.apkAsset && (
+                        <button
+                          type="button"
+                          disabled={
+                            downloadProgress.phase === 'downloading' ||
+                            downloadProgress.phase === 'verifying'
+                          }
+                          onClick={handleInstallUpdate}
+                          className={`min-h-[44px] px-4 py-2.5 rounded-xl font-extrabold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                            updateCheckResult.status === 'update_available'
+                              ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/20'
+                              : 'bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700'
+                          } disabled:opacity-60 disabled:cursor-not-allowed`}
+                        >
+                          {downloadProgress.phase === 'downloading' ||
+                          downloadProgress.phase === 'verifying' ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Download className="w-4 h-4" />
+                          )}
+                          <span>
+                            {updateCheckResult.status === 'update_available'
+                              ? isNativeAndroidUpdater
+                                ? `Download & Install ${updateCheckResult.latest.tagName}`
+                                : `Download ${updateCheckResult.latest.tagName} APK`
+                              : isNativeAndroidUpdater
+                              ? `Reinstall ${updateCheckResult.latest.tagName}`
+                              : `Download ${updateCheckResult.latest.tagName} APK`}
+                          </span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundFx.playKeyClick();
+                          if (updateCheckResult.latest) {
+                            openGitHubReleasePage(updateCheckResult.latest.htmlUrl);
+                          }
+                        }}
+                        className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-800 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+                        <span>View on GitHub</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Live Native Android Download & Install Progress */}
+                {downloadProgress.phase !== 'idle' && (
+                  <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span
+                        className={`font-bold flex items-center gap-1.5 ${
+                          downloadProgress.phase === 'error'
+                            ? 'text-rose-300'
+                            : downloadProgress.phase === 'permission_required'
+                            ? 'text-amber-300'
+                            : 'text-emerald-300'
+                        }`}
+                      >
+                        {downloadProgress.phase === 'downloading' ||
+                        downloadProgress.phase === 'verifying' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        ) : downloadProgress.phase === 'permission_required' ? (
+                          <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                        ) : downloadProgress.phase === 'error' ? (
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span>{downloadProgress.message}</span>
+                      </span>
+                      {downloadProgress.totalBytes > 0 && (
+                        <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+                          {formatBytes(downloadProgress.downloadedBytes)} /{' '}
+                          {formatBytes(downloadProgress.totalBytes)} ({downloadProgress.progress}%)
+                        </span>
+                      )}
+                    </div>
+
+                    {(downloadProgress.phase === 'downloading' ||
+                      downloadProgress.phase === 'verifying' ||
+                      downloadProgress.phase === 'installing') && (
+                      <div className="w-full h-2.5 rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-400 transition-all duration-150"
+                          style={{
+                            width: `${Math.max(4, Math.min(100, downloadProgress.progress))}%`,
+                          }}
+                        />
+                      </div>
+                    )}
+
+                    {downloadProgress.sha256Verified && (
+                      <div className="text-[11px] font-mono text-emerald-300 flex items-center gap-1.5">
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span>SHA-256 checksum verified against GitHub Release</span>
+                      </div>
+                    )}
+
+                    {downloadProgress.phase === 'permission_required' && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundFx.playKeyClick();
+                            openNativeInstallUnknownAppsSettings();
+                          }}
+                          className="min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs cursor-pointer"
+                        >
+                          Open Install Permission Settings
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundFx.playKeyClick();
+                            retryPendingNativeApkInstall();
+                          }}
+                          className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 font-bold text-xs cursor-pointer"
+                        >
+                          Install Downloaded APK
+                        </button>
+                      </div>
+                    )}
+
+                    {downloadProgress.phase === 'installing' && isNativeAndroidUpdater && (
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundFx.playKeyClick();
+                            retryPendingNativeApkInstall();
+                          }}
+                          className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 font-bold text-xs cursor-pointer"
+                        >
+                          Re-open Android Installer
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Release Notes Highlights from GitHub */}
+                {updateCheckResult.latest &&
+                  (() => {
+                    const highlights = extractReleaseSummaryLines(
+                      updateCheckResult.latest.body,
+                      10
+                    );
+                    if (highlights.length === 0) return null;
+                    return (
+                      <div className="pt-3 border-t border-slate-800/80 space-y-2">
+                        <h4 className="text-xs font-mono font-bold text-amber-300">
+                          What&apos;s Included in {updateCheckResult.latest.tagName}
+                        </h4>
+                        <ul className="space-y-1.5 text-xs sm:text-sm text-slate-200 leading-relaxed list-disc list-inside">
+                          {highlights.map((line, idx) => (
+                            <li key={idx}>{line}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    );
+                  })()}
+              </section>
+            )}
+
+            {/* In-Place Upgrade Safety Note */}
+            <section className="bg-slate-900/70 border border-slate-800/90 rounded-2xl sm:rounded-3xl p-4 sm:p-5 flex items-start gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div className="space-y-1 text-xs text-slate-300 leading-relaxed">
+                <h4 className="font-extrabold text-white">Zero Data Loss on In-Place Upgrades</h4>
+                <p>
+                  Because every GitHub release APK is signed with the same release certificate (<span className="font-mono text-slate-200">{APP_PACKAGE_ID}</span>), Android upgrades the app directly in place while keeping your local product catalog, saved counts, locations, and settings intact.
+                </p>
+              </div>
+            </section>
+          </div>
         )}
 
         {/* SUB-PAGE: RELEASE NOTES & VERSION HISTORY */}

@@ -40,6 +40,7 @@ jobs:
         env:
           VITE_APP_VERSION: "1.2.${{ github.run_number }}"
           VITE_BUILD_NUMBER: "${{ github.run_number }}"
+          VITE_GITHUB_REPO: "${{ github.repository }}"
           VITE_SHARED_APP_URL: ${{ secrets.VITE_SHARED_APP_URL }}
           VITE_DEV_APP_URL: ${{ secrets.VITE_DEV_APP_URL }}
         run: |

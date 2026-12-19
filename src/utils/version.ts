@@ -11,9 +11,15 @@ const envBuildNumber =
     ? String(import.meta.env.VITE_BUILD_NUMBER).trim()
     : '';
 
+const envGithubRepo =
+  typeof import.meta !== 'undefined' && import.meta.env?.VITE_GITHUB_REPO
+    ? String(import.meta.env.VITE_GITHUB_REPO).trim()
+    : '';
+
 export const APP_VERSION = envVersion || '1.2.2';
 export const APP_VERSION_TAG = APP_VERSION.startsWith('v') ? APP_VERSION : `v${APP_VERSION}`;
 export const APP_BUILD_NUMBER = envBuildNumber || '2';
+export const APP_GITHUB_REPO = envGithubRepo;
 export const APP_PACKAGE_ID = 'com.scancount.app';
 export const APP_APK_FILENAME = `ScanCount-${APP_VERSION_TAG}.apk`;
 export const APP_TARGET_SDK = 'Android 7.0 – 15 (API 24 – 34)';

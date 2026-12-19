@@ -26,6 +26,12 @@ private class DbfHeaderLayout(
 
 class MainActivity : BridgeActivity() {
 
+    @Volatile
+    private var pendingInstallApkPath: String? = null
+
+    @Volatile
+    private var isApkDownloadRunning: Boolean = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -89,6 +95,98 @@ class MainActivity : BridgeActivity() {
                 }
             }
         )
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val pendingPath = pendingInstallApkPath
+        if (!pendingPath.isNullOrEmpty()) {
+            val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                packageManager.canRequestPackageInstalls()
+            } else {
+                true
+            }
+            if (canInstall) {
+                val apkFile = File(pendingPath)
+                if (apkFile.exists() && apkFile.length() > 0L) {
+                    pendingInstallApkPath = null
+                    emitUpdateProgressToJs(
+                        phase = "installing",
+                        progress = 100,
+                        downloadedBytes = apkFile.length(),
+                        totalBytes = apkFile.length(),
+                        message = "Permission granted. Opening Android installer..."
+                    )
+                    launchApkInstaller(apkFile)
+                }
+            }
+        }
+    }
+
+    private fun isAllowedGithubDownloadHost(host: String?): Boolean {
+        val h = (host ?: "").lowercase()
+        return h == "github.com" ||
+            h == "api.github.com" ||
+            h == "objects.githubusercontent.com" ||
+            h == "release-assets.githubusercontent.com" ||
+            h == "github-releases.githubusercontent.com" ||
+            h.endsWith(".githubusercontent.com")
+    }
+
+    private fun emitUpdateProgressToJs(
+        phase: String,
+        progress: Int,
+        downloadedBytes: Long,
+        totalBytes: Long,
+        message: String,
+        sha256Verified: Boolean? = null
+    ) {
+        val payload = org.json.JSONObject().apply {
+            put("phase", phase)
+            put("progress", progress)
+            put("downloadedBytes", downloadedBytes)
+            put("totalBytes", totalBytes)
+            put("message", message)
+            if (sha256Verified != null) {
+                put("sha256Verified", sha256Verified)
+            }
+        }.toString()
+        runOnUiThread {
+            try {
+                bridge?.webView?.evaluateJavascript(
+                    "if (typeof window.__onScanCountUpdateProgress === 'function') { window.__onScanCountUpdateProgress($payload); }",
+                    null
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun launchApkInstaller(apkFile: File): Boolean {
+        return try {
+            val contentUri = FileProvider.getUriForFile(
+                this@MainActivity,
+                "$packageName.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+            true
+        } catch (e: Exception) {
+            e.printStackTrace()
+            emitUpdateProgressToJs(
+                phase = "error",
+                progress = 0,
+                downloadedBytes = 0L,
+                totalBytes = 0L,
+                message = "Could not launch Android package installer: ${e.message ?: "unknown error"}"
+            )
+            false
+        }
     }
 
     inner class AndroidExporter {
@@ -757,6 +855,315 @@ class MainActivity : BridgeActivity() {
                     }
                 }
             }
+            return true
+        }
+
+        @JavascriptInterface
+        fun getInstalledAppVersionInfo(): String {
+            return try {
+                val pInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.getPackageInfo(
+                        packageName,
+                        android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageInfo(packageName, 0)
+                }
+                val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    pInfo.longVersionCode
+                } else {
+                    @Suppress("DEPRECATION")
+                    pInfo.versionCode.toLong()
+                }
+                org.json.JSONObject().apply {
+                    put("versionName", pInfo.versionName ?: "")
+                    put("versionCode", vCode)
+                    put("packageId", packageName)
+                }.toString()
+            } catch (_: Exception) {
+                "{}"
+            }
+        }
+
+        @JavascriptInterface
+        fun canRequestPackageInstalls(): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    packageManager.canRequestPackageInstalls()
+                } catch (_: Exception) {
+                    false
+                }
+            } else {
+                true
+            }
+        }
+
+        @JavascriptInterface
+        fun openInstallUnknownAppsSettings(): Boolean {
+            runOnUiThread {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        val intent = Intent(
+                            android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            android.net.Uri.parse("package:$packageName")
+                        ).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun installPendingApk(): Boolean {
+            val updatesDir = File(cacheDir, "updates")
+            val targetFile = pendingInstallApkPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                ?: updatesDir.listFiles()?.filter { it.isFile && it.name.endsWith(".apk", ignoreCase = true) }
+                    ?.maxByOrNull { it.lastModified() }
+            if (targetFile == null || !targetFile.exists()) {
+                return false
+            }
+            runOnUiThread {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                    pendingInstallApkPath = targetFile.absolutePath
+                    emitUpdateProgressToJs(
+                        phase = "permission_required",
+                        progress = 100,
+                        downloadedBytes = targetFile.length(),
+                        totalBytes = targetFile.length(),
+                        message = "Enable \"Allow from this source\" for ScanCount in Android Settings to finish installing."
+                    )
+                    openInstallUnknownAppsSettings()
+                } else {
+                    pendingInstallApkPath = null
+                    launchApkInstaller(targetFile)
+                }
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun openExternalUrl(url: String?): Boolean {
+            if (url.isNullOrBlank()) return false
+            val parsed = try {
+                java.net.URL(url.trim())
+            } catch (_: Exception) {
+                return false
+            }
+            if (parsed.protocol.lowercase() != "https" || !isAllowedGithubDownloadHost(parsed.host)) {
+                return false
+            }
+            runOnUiThread {
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url.trim())).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(intent)
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun downloadAndInstallApk(
+            apkUrl: String,
+            fileName: String?,
+            expectedSha256: String?
+        ): Boolean {
+            if (isApkDownloadRunning) {
+                return false
+            }
+
+            val trimmedUrl = apkUrl.trim()
+            val initialParsed = try {
+                java.net.URL(trimmedUrl)
+            } catch (_: Exception) {
+                emitUpdateProgressToJs("error", 0, 0L, 0L, "Invalid GitHub APK download URL.")
+                return false
+            }
+            if (initialParsed.protocol.lowercase() != "https" || !isAllowedGithubDownloadHost(initialParsed.host)) {
+                emitUpdateProgressToJs("error", 0, 0L, 0L, "Blocked download from non-GitHub host.")
+                return false
+            }
+
+            isApkDownloadRunning = true
+            val safeName = (fileName ?: "ScanCount-update.apk")
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .let { if (it.endsWith(".apk", ignoreCase = true)) it else "$it.apk" }
+            val normalizedExpectedSha = (expectedSha256 ?: "").trim().lowercase()
+
+            Thread {
+                var outFile: File? = null
+                try {
+                    emitUpdateProgressToJs("downloading", 0, 0L, 0L, "Connecting to GitHub Releases...")
+
+                    var currentUrl = trimmedUrl
+                    var connection: java.net.HttpURLConnection? = null
+                    for (hop in 0 until 8) {
+                        val parsedHop = java.net.URL(currentUrl)
+                        if (parsedHop.protocol.lowercase() != "https" || !isAllowedGithubDownloadHost(parsedHop.host)) {
+                            throw SecurityException("Redirected to non-GitHub host: ${parsedHop.host}")
+                        }
+                        val conn = (parsedHop.openConnection() as java.net.HttpURLConnection).apply {
+                            instanceFollowRedirects = false
+                            connectTimeout = 20000
+                            readTimeout = 60000
+                            requestMethod = "GET"
+                            setRequestProperty("User-Agent", "ScanCount-Android-Updater")
+                            setRequestProperty("Accept", "application/octet-stream, */*")
+                        }
+                        val status = conn.responseCode
+                        if (status in 300..399) {
+                            val loc = conn.getHeaderField("Location")
+                            conn.disconnect()
+                            if (loc.isNullOrBlank()) {
+                                throw java.io.IOException("Redirect missing Location header.")
+                            }
+                            currentUrl = java.net.URL(parsedHop, loc).toString()
+                            continue
+                        }
+                        if (status !in 200..299) {
+                            conn.disconnect()
+                            throw java.io.IOException("GitHub returned HTTP $status while downloading APK.")
+                        }
+                        connection = conn
+                        break
+                    }
+
+                    val activeConn = connection ?: throw java.io.IOException("Too many redirects while downloading APK.")
+                    val totalBytes = activeConn.contentLengthLong.coerceAtLeast(0L)
+
+                    val updatesDir = File(cacheDir, "updates")
+                    if (!updatesDir.exists()) {
+                        updatesDir.mkdirs()
+                    } else {
+                        updatesDir.listFiles()?.forEach { old ->
+                            if (old.isFile && old.name.endsWith(".apk", ignoreCase = true)) {
+                                old.delete()
+                            }
+                        }
+                    }
+
+                    val targetFile = File(updatesDir, safeName)
+                    outFile = targetFile
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    val headerMagic = ByteArray(2)
+                    var headerRead = 0
+                    var downloadedBytes = 0L
+                    var lastEmitTime = 0L
+                    var lastEmitPct = -1
+
+                    activeConn.inputStream.use { input ->
+                        FileOutputStream(targetFile).use { fos ->
+                            val buf = ByteArray(32768)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                if (headerRead < 2) {
+                                    val copyLen = minOf(2 - headerRead, n)
+                                    System.arraycopy(buf, 0, headerMagic, headerRead, copyLen)
+                                    headerRead += copyLen
+                                }
+                                fos.write(buf, 0, n)
+                                digest.update(buf, 0, n)
+                                downloadedBytes += n
+
+                                val now = System.currentTimeMillis()
+                                val pct = if (totalBytes > 0L) {
+                                    ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                } else {
+                                    0
+                                }
+                                if (now - lastEmitTime >= 150L || (totalBytes > 0L && pct != lastEmitPct && pct % 2 == 0)) {
+                                    lastEmitTime = now
+                                    lastEmitPct = pct
+                                    emitUpdateProgressToJs(
+                                        phase = "downloading",
+                                        progress = pct,
+                                        downloadedBytes = downloadedBytes,
+                                        totalBytes = totalBytes,
+                                        message = if (totalBytes > 0L) "Downloading update ($pct%)..." else "Downloading update..."
+                                    )
+                                }
+                            }
+                            fos.flush()
+                        }
+                    }
+                    activeConn.disconnect()
+
+                    if (downloadedBytes < 1024L || headerRead < 2 || headerMagic[0] != 0x50.toByte() || headerMagic[1] != 0x4B.toByte()) {
+                        targetFile.delete()
+                        throw java.io.IOException("Downloaded file is not a valid Android APK package.")
+                    }
+
+                    emitUpdateProgressToJs(
+                        phase = "verifying",
+                        progress = 100,
+                        downloadedBytes = downloadedBytes,
+                        totalBytes = maxOf(totalBytes, downloadedBytes),
+                        message = "Verifying APK integrity..."
+                    )
+
+                    var shaVerified: Boolean? = null
+                    if (normalizedExpectedSha.length == 64 && Regex("^[0-9a-f]{64}$").matches(normalizedExpectedSha)) {
+                        val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                        if (actualSha != normalizedExpectedSha) {
+                            targetFile.delete()
+                            throw SecurityException("APK SHA-256 checksum mismatch. Download aborted for safety.")
+                        }
+                        shaVerified = true
+                    }
+
+                    runOnUiThread {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                            pendingInstallApkPath = targetFile.absolutePath
+                            emitUpdateProgressToJs(
+                                phase = "permission_required",
+                                progress = 100,
+                                downloadedBytes = downloadedBytes,
+                                totalBytes = maxOf(totalBytes, downloadedBytes),
+                                message = "Allow ScanCount to install unknown apps in Android Settings. Installation will resume automatically when you return.",
+                                sha256Verified = shaVerified
+                            )
+                            openInstallUnknownAppsSettings()
+                        } else {
+                            pendingInstallApkPath = targetFile.absolutePath
+                            emitUpdateProgressToJs(
+                                phase = "installing",
+                                progress = 100,
+                                downloadedBytes = downloadedBytes,
+                                totalBytes = maxOf(totalBytes, downloadedBytes),
+                                message = "Update downloaded. Opening Android installer...",
+                                sha256Verified = shaVerified
+                            )
+                            launchApkInstaller(targetFile)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    t.printStackTrace()
+                    try {
+                        outFile?.delete()
+                    } catch (_: Exception) {
+                    }
+                    emitUpdateProgressToJs(
+                        phase = "error",
+                        progress = 0,
+                        downloadedBytes = 0L,
+                        totalBytes = 0L,
+                        message = t.message ?: "Failed to download APK update from GitHub."
+                    )
+                } finally {
+                    isApkDownloadRunning = false
+                }
+            }.start()
+
             return true
         }
     }
