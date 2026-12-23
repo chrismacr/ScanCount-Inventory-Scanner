@@ -318,43 +318,43 @@ export function BluetoothSoftKeyboardProvider({
         <div
           className="fixed inset-x-0 bottom-0 z-[90] bg-slate-950/98 border-t-2 border-amber-500/60 shadow-[0_-12px_40px_rgba(0,0,0,0.75)] backdrop-blur-md select-none animate-in slide-in-from-bottom-4 duration-150"
           style={{
-            paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))',
+            paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
           }}
         >
-          <div className="max-w-xl mx-auto px-2 sm:px-3 pt-2 pb-1 space-y-1.5">
+          <div className="max-w-2xl mx-auto px-1.5 sm:px-3 pt-2.5 pb-1.5 space-y-2">
             {/* Top Bar: Live Input Preview + Close */}
-            <div className="flex items-center justify-between gap-1.5">
+            <div className="flex items-center justify-between gap-2 px-0.5">
               <div className="flex items-center gap-1.5 min-w-0">
-                <Keyboard className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-amber-300 truncate">
+                <Keyboard className="w-4 h-4 text-amber-400 shrink-0" />
+                <span className="text-xs font-mono font-bold uppercase tracking-wider text-amber-300 truncate">
                   {activeLabel}
                 </span>
               </div>
 
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
                     soundFx.playKeyClick();
                     closeKeyboard();
                   }}
-                  className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 text-xs font-bold flex items-center gap-1 cursor-pointer touch-manipulation"
                   title="Hide keyboard"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-4 h-4" />
                   <span>Hide</span>
                 </button>
               </div>
             </div>
 
             {/* Number Row (Always visible for fast SKU & barcode entry) */}
-            <div className="grid grid-cols-10 gap-1">
+            <div className="grid grid-cols-10 gap-1.5">
               {NUMBER_ROW.map((num) => (
                 <button
                   key={num}
                   type="button"
                   onClick={() => handleKeyPress(num)}
-                  className="h-9 sm:h-10 rounded-lg bg-slate-900 hover:bg-slate-800 active:bg-amber-500 active:text-slate-950 border border-slate-700/80 font-mono text-sm font-extrabold text-amber-300 flex items-center justify-center cursor-pointer transition-colors"
+                  className="h-12 sm:h-14 rounded-xl bg-slate-900 hover:bg-slate-800 active:bg-amber-500 active:text-slate-950 border border-slate-700/80 font-mono text-base sm:text-lg font-extrabold text-amber-300 flex items-center justify-center cursor-pointer transition-colors touch-manipulation"
                 >
                   {num}
                 </button>
@@ -363,13 +363,13 @@ export function BluetoothSoftKeyboardProvider({
 
             {/* Symbol Row (Optional toggle) */}
             {showSymbols && (
-              <div className="grid grid-cols-10 gap-1">
+              <div className="grid grid-cols-10 gap-1.5">
                 {SYMBOL_ROW.map((sym) => (
                   <button
                     key={sym}
                     type="button"
                     onClick={() => handleKeyPress(sym)}
-                    className="h-9 sm:h-10 rounded-lg bg-slate-800 hover:bg-slate-700 active:bg-amber-500 active:text-slate-950 border border-slate-600 font-mono text-sm font-bold text-sky-300 flex items-center justify-center cursor-pointer transition-colors"
+                    className="h-12 sm:h-14 rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-amber-500 active:text-slate-950 border border-slate-600 font-mono text-base sm:text-lg font-bold text-sky-300 flex items-center justify-center cursor-pointer transition-colors touch-manipulation"
                   >
                     {sym}
                   </button>
@@ -378,13 +378,13 @@ export function BluetoothSoftKeyboardProvider({
             )}
 
             {/* QWERTY Row 1 */}
-            <div className="grid grid-cols-10 gap-1">
+            <div className="grid grid-cols-10 gap-1.5">
               {QWERTY_ROW_1.map((ch) => (
                 <button
                   key={ch}
                   type="button"
                   onClick={() => handleKeyPress(ch)}
-                  className="h-9 sm:h-10 rounded-lg bg-slate-800/90 hover:bg-slate-700 active:bg-amber-500 active:text-slate-950 border border-slate-700/80 font-sans text-sm font-bold text-white flex items-center justify-center cursor-pointer transition-colors"
+                  className="h-12 sm:h-14 rounded-xl bg-slate-800/90 hover:bg-slate-700 active:bg-amber-500 active:text-slate-950 border border-slate-700/80 font-sans text-base sm:text-lg font-bold text-white flex items-center justify-center cursor-pointer transition-colors touch-manipulation"
                 >
                   {isShift ? ch.toUpperCase() : ch}
                 </button>
@@ -392,13 +392,13 @@ export function BluetoothSoftKeyboardProvider({
             </div>
 
             {/* QWERTY Row 2 */}
-            <div className="grid grid-cols-9 gap-1 px-3">
+            <div className="grid grid-cols-9 gap-1.5 px-2.5 sm:px-4">
               {QWERTY_ROW_2.map((ch) => (
                 <button
                   key={ch}
                   type="button"
                   onClick={() => handleKeyPress(ch)}
-                  className="h-9 sm:h-10 rounded-lg bg-slate-800/90 hover:bg-slate-700 active:bg-amber-500 active:text-slate-950 border border-slate-700/80 font-sans text-sm font-bold text-white flex items-center justify-center cursor-pointer transition-colors"
+                  className="h-12 sm:h-14 rounded-xl bg-slate-800/90 hover:bg-slate-700 active:bg-amber-500 active:text-slate-950 border border-slate-700/80 font-sans text-base sm:text-lg font-bold text-white flex items-center justify-center cursor-pointer transition-colors touch-manipulation"
                 >
                   {isShift ? ch.toUpperCase() : ch}
                 </button>
@@ -406,22 +406,21 @@ export function BluetoothSoftKeyboardProvider({
             </div>
 
             {/* QWERTY Row 3: Shift + Z-M + Backspace */}
-            <div className="grid grid-cols-10 gap-1">
+            <div className="grid grid-cols-10 gap-1.5">
               <button
                 type="button"
                 onClick={() => {
                   soundFx.playKeyClick();
                   setIsShift((s) => !s);
                 }}
-                className={`col-span-1.5 h-9 sm:h-10 rounded-lg border font-bold text-xs flex items-center justify-center cursor-pointer transition-colors ${
+                className={`col-span-1 h-12 sm:h-14 rounded-xl border font-bold text-sm flex items-center justify-center cursor-pointer transition-colors touch-manipulation ${
                   isShift
                     ? 'bg-amber-500 text-slate-950 border-amber-400'
                     : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700'
                 }`}
-                style={{ gridColumn: 'span 1' }}
                 title="Toggle Uppercase / Shift"
               >
-                <ArrowBigUp className="w-4 h-4" />
+                <ArrowBigUp className="w-5 h-5" />
               </button>
 
               {QWERTY_ROW_3.map((ch) => (
@@ -429,7 +428,7 @@ export function BluetoothSoftKeyboardProvider({
                   key={ch}
                   type="button"
                   onClick={() => handleKeyPress(ch)}
-                  className="h-9 sm:h-10 rounded-lg bg-slate-800/90 hover:bg-slate-700 active:bg-amber-500 active:text-slate-950 border border-slate-700/80 font-sans text-sm font-bold text-white flex items-center justify-center cursor-pointer transition-colors"
+                  className="h-12 sm:h-14 rounded-xl bg-slate-800/90 hover:bg-slate-700 active:bg-amber-500 active:text-slate-950 border border-slate-700/80 font-sans text-base sm:text-lg font-bold text-white flex items-center justify-center cursor-pointer transition-colors touch-manipulation"
                 >
                   {isShift ? ch.toUpperCase() : ch}
                 </button>
@@ -438,22 +437,22 @@ export function BluetoothSoftKeyboardProvider({
               <button
                 type="button"
                 onClick={handleBackspace}
-                className="col-span-2 h-9 sm:h-10 rounded-lg bg-slate-900 hover:bg-rose-500/20 active:bg-rose-500 active:text-white border border-slate-700 text-rose-300 font-bold text-xs flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                className="col-span-2 h-12 sm:h-14 rounded-xl bg-slate-900 hover:bg-rose-500/20 active:bg-rose-500 active:text-white border border-slate-700 text-rose-300 font-bold text-sm flex items-center justify-center gap-1 cursor-pointer transition-colors touch-manipulation"
                 title="Backspace"
               >
-                <Delete className="w-4 h-4" />
+                <Delete className="w-5 h-5" />
               </button>
             </div>
 
             {/* Bottom Row: Symbols, Dash, Spacebar, Period, Enter / Search */}
-            <div className="grid grid-cols-10 gap-1 pt-0.5">
+            <div className="grid grid-cols-10 gap-1.5 pt-0.5">
               <button
                 type="button"
                 onClick={() => {
                   soundFx.playKeyClick();
                   setShowSymbols((s) => !s);
                 }}
-                className={`col-span-2 h-9 sm:h-10 rounded-lg border font-mono text-xs font-extrabold flex items-center justify-center cursor-pointer transition-colors ${
+                className={`col-span-2 h-12 sm:h-14 rounded-xl border font-mono text-sm font-extrabold flex items-center justify-center cursor-pointer transition-colors touch-manipulation ${
                   showSymbols
                     ? 'bg-sky-500/25 border-sky-400 text-sky-300'
                     : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
@@ -465,7 +464,7 @@ export function BluetoothSoftKeyboardProvider({
               <button
                 type="button"
                 onClick={() => handleKeyPress('-')}
-                className="col-span-1 h-9 sm:h-10 rounded-lg bg-slate-900 hover:bg-slate-800 active:bg-amber-500 active:text-slate-950 border border-slate-700 font-mono text-sm font-bold text-slate-200 flex items-center justify-center cursor-pointer"
+                className="col-span-1 h-12 sm:h-14 rounded-xl bg-slate-900 hover:bg-slate-800 active:bg-amber-500 active:text-slate-950 border border-slate-700 font-mono text-base sm:text-lg font-bold text-slate-200 flex items-center justify-center cursor-pointer touch-manipulation"
               >
                 -
               </button>
@@ -473,16 +472,16 @@ export function BluetoothSoftKeyboardProvider({
               <button
                 type="button"
                 onClick={() => handleKeyPress(' ')}
-                className="col-span-4 h-9 sm:h-10 rounded-lg bg-slate-800 hover:bg-slate-700 active:bg-amber-500 active:text-slate-950 border border-slate-700 text-xs font-bold text-slate-300 flex items-center justify-center gap-1.5 cursor-pointer"
+                className="col-span-4 h-12 sm:h-14 rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-amber-500 active:text-slate-950 border border-slate-700 text-sm font-bold text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
               >
-                <Space className="w-4 h-4" />
+                <Space className="w-5 h-5" />
                 <span>Space</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => handleKeyPress('.')}
-                className="col-span-1 h-9 sm:h-10 rounded-lg bg-slate-900 hover:bg-slate-800 active:bg-amber-500 active:text-slate-950 border border-slate-700 font-mono text-sm font-bold text-slate-200 flex items-center justify-center cursor-pointer"
+                className="col-span-1 h-12 sm:h-14 rounded-xl bg-slate-900 hover:bg-slate-800 active:bg-amber-500 active:text-slate-950 border border-slate-700 font-mono text-base sm:text-lg font-bold text-slate-200 flex items-center justify-center cursor-pointer touch-manipulation"
               >
                 .
               </button>
@@ -490,9 +489,9 @@ export function BluetoothSoftKeyboardProvider({
               <button
                 type="button"
                 onClick={handleSubmit}
-                className="col-span-2 h-9 sm:h-10 rounded-lg bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 font-black text-xs flex items-center justify-center gap-1 cursor-pointer shadow-md shadow-amber-500/20"
+                className="col-span-2 h-12 sm:h-14 rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 font-black text-sm flex items-center justify-center gap-1 cursor-pointer shadow-md shadow-amber-500/20 touch-manipulation"
               >
-                <CornerDownLeft className="w-3.5 h-3.5 stroke-[2.5]" />
+                <CornerDownLeft className="w-4 h-4 stroke-[2.5]" />
                 <span>Enter</span>
               </button>
             </div>

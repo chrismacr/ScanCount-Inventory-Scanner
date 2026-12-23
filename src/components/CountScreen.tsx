@@ -33,7 +33,7 @@ import { InventoryItem, InventorySession, ScanLogEntry } from '../types/inventor
 import { NumberPad, CountEntryMode } from './NumberPad';
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
 import { soundFx } from '../utils/audio';
-import { toTitleCase } from '../utils/textUtils';
+import { toTitleCase, normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 import { lookupLocalProductByBarcode, isCaseBarcodeMatch } from '../services/localProductDb';
 import {
   DEFAULT_LOGO_URL,
@@ -648,7 +648,7 @@ export function CountScreen({
   // Debounce live search suggestions by 85ms so rapid hardware barcode scanner bursts never trigger 10,000-item filter scans
   const [debouncedScanQuery, setDebouncedScanQuery] = useState<string>('');
   useEffect(() => {
-    const trimmed = scanInput.trim().toLowerCase();
+    const trimmed = normalizeSearchQuery(scanInput);
     if (!trimmed) {
       setDebouncedScanQuery('');
       return;
@@ -667,12 +667,12 @@ export function CountScreen({
     for (let i = 0; i < items.length && results.length < 6; i++) {
       const item = items[i];
       if (
-        item.sku.toLowerCase().includes(debouncedScanQuery) ||
-        (item.caseBarcode && item.caseBarcode.toLowerCase().includes(debouncedScanQuery)) ||
-        (item.vendorSku && item.vendorSku.toLowerCase().includes(debouncedScanQuery)) ||
+        matchesSearch(item.sku, debouncedScanQuery) ||
+        matchesSearch(item.caseBarcode, debouncedScanQuery) ||
+        matchesSearch(item.vendorSku, debouncedScanQuery) ||
         (item.alternateBarcodes &&
-          item.alternateBarcodes.some((b) => b.toLowerCase().includes(debouncedScanQuery))) ||
-        item.name.toLowerCase().includes(debouncedScanQuery)
+          item.alternateBarcodes.some((b) => matchesSearch(b, debouncedScanQuery))) ||
+        matchesSearch(item.name, debouncedScanQuery)
       ) {
         results.push(item);
       }
@@ -1173,18 +1173,18 @@ export function CountScreen({
 
   const linkCandidateItems = React.useMemo(() => {
     if (!unknownBarcodePrompt || unknownPromptMode !== 'link') return [];
-    const q = unknownLinkSearch.trim().toLowerCase();
+    const q = normalizeSearchQuery(unknownLinkSearch);
     if (!q) return session.items.slice(0, 25);
     return session.items
       .filter(
         (item) =>
-          item.name.toLowerCase().includes(q) ||
-          item.sku.toLowerCase().includes(q) ||
-          (item.caseBarcode && item.caseBarcode.toLowerCase().includes(q)) ||
-          (item.vendorSku && item.vendorSku.toLowerCase().includes(q)) ||
-          (item.vendor && item.vendor.toLowerCase().includes(q)) ||
+          matchesSearch(item.name, q) ||
+          matchesSearch(item.sku, q) ||
+          matchesSearch(item.caseBarcode, q) ||
+          matchesSearch(item.vendorSku, q) ||
+          matchesSearch(item.vendor, q) ||
           (item.alternateBarcodes &&
-            item.alternateBarcodes.some((b) => b.toLowerCase().includes(q)))
+            item.alternateBarcodes.some((b) => matchesSearch(b, q)))
       )
       .slice(0, 30);
   }, [unknownBarcodePrompt, unknownPromptMode, unknownLinkSearch, session.items]);
@@ -1202,24 +1202,24 @@ export function CountScreen({
 
   // Filtered lists for Resume, Past & Export screens
   const filteredResumeSessions = React.useMemo(() => {
-    const q = resumeSearchQuery.trim().toLowerCase();
+    const q = normalizeSearchQuery(resumeSearchQuery);
     if (!q) return activeSessions;
-    return activeSessions.filter((s) => s.name.toLowerCase().includes(q));
+    return activeSessions.filter((s) => matchesSearch(s.name, q));
   }, [activeSessions, resumeSearchQuery]);
 
   const filteredPastSessions = React.useMemo(() => {
-    const q = pastSearchQuery.trim().toLowerCase();
+    const q = normalizeSearchQuery(pastSearchQuery);
     if (!q) return pastSessions;
-    return pastSessions.filter((s) => s.name.toLowerCase().includes(q));
+    return pastSessions.filter((s) => matchesSearch(s.name, q));
   }, [pastSessions, pastSearchQuery]);
 
   const filteredExportSessions = React.useMemo(() => {
     const validSessions = allSessions.filter(
       (s) => isSessionFinalized(s) || isCountSessionInProgress(s)
     );
-    const q = exportSearchQuery.trim().toLowerCase();
+    const q = normalizeSearchQuery(exportSearchQuery);
     if (!q) return validSessions;
-    return validSessions.filter((s) => s.name.toLowerCase().includes(q));
+    return validSessions.filter((s) => matchesSearch(s.name, q));
   }, [allSessions, exportSearchQuery]);
 
   const inspectingSession = React.useMemo(
@@ -1238,7 +1238,7 @@ export function CountScreen({
     const counted = sourceItems.filter(
       (item) => item.countedQty > 0 || Boolean(item.lastScannedAt)
     );
-    const q = inspectSearchQuery.trim().toLowerCase();
+    const q = normalizeSearchQuery(inspectSearchQuery);
     const filtered = counted.filter((item) => {
       if (inspectAbcFilter !== 'ALL') {
         const itemAbc = getItemAbcAnalysis(item, abcMap).abcClass;
@@ -1247,14 +1247,13 @@ export function CountScreen({
       if (!q) return true;
       const locEntries = getItemCountedLocationEntries(item)
         .map((e) => e.location)
-        .join(' ')
-        .toLowerCase();
+        .join(' ');
       return (
-        item.name.toLowerCase().includes(q) ||
-        item.sku.toLowerCase().includes(q) ||
-        (item.category && item.category.toLowerCase().includes(q)) ||
-        (item.location && item.location.toLowerCase().includes(q)) ||
-        locEntries.includes(q)
+        matchesSearch(item.name, q) ||
+        matchesSearch(item.sku, q) ||
+        matchesSearch(item.category, q) ||
+        matchesSearch(item.location, q) ||
+        matchesSearch(locEntries, q)
       );
     });
     return [...filtered].sort((a, b) =>

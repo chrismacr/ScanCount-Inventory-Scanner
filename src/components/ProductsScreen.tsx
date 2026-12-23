@@ -38,7 +38,7 @@ import { ScannerKeyboardButton } from './BluetoothSoftKeyboard';
 import type { User } from 'firebase/auth';
 import { InventoryItem, InventorySession, FilterStatus, SortField, SortOrder } from '../types/inventory';
 import { soundFx } from '../utils/audio';
-import { toTitleCase } from '../utils/textUtils';
+import { toTitleCase, normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 import {
   getCombinedCategories,
   getCombinedVendors,
@@ -1070,21 +1070,21 @@ export function ProductsScreen({
 
   // Filtering
   const filteredItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = normalizeSearchQuery(searchQuery);
     const selectedCatLower = selectedCategory.toLowerCase();
     const selectedLocLower = selectedLocation.trim().toLowerCase();
     return session.items.filter((item) => {
       if (q) {
-        const matchSku = item.sku.toLowerCase().includes(q);
-        const matchCase = item.caseBarcode && item.caseBarcode.toLowerCase().includes(q);
-        const matchAlt = item.alternateBarcodes?.some((b) => b.toLowerCase().includes(q));
-        const matchVendor = item.vendor && item.vendor.toLowerCase().includes(q);
-        const matchVendorSku = item.vendorSku && item.vendorSku.toLowerCase().includes(q);
-        const matchName = item.name.toLowerCase().includes(q);
-        const matchSize = item.size && item.size.toLowerCase().includes(q);
-        const matchLoc = item.location && item.location.toLowerCase().includes(q);
-        const matchCat = item.category && item.category.toLowerCase().includes(q);
-        const matchItemType = item.itemType && item.itemType.toLowerCase().includes(q);
+        const matchSku = matchesSearch(item.sku, q);
+        const matchCase = matchesSearch(item.caseBarcode, q);
+        const matchAlt = item.alternateBarcodes?.some((b) => matchesSearch(b, q));
+        const matchVendor = matchesSearch(item.vendor, q);
+        const matchVendorSku = matchesSearch(item.vendorSku, q);
+        const matchName = matchesSearch(item.name, q);
+        const matchSize = matchesSearch(item.size, q);
+        const matchLoc = matchesSearch(item.location, q);
+        const matchCat = matchesSearch(item.category, q);
+        const matchItemType = matchesSearch(item.itemType, q);
         if (
           !matchSku &&
           !matchCase &&

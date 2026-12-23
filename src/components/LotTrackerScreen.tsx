@@ -64,6 +64,7 @@ import { soundFx } from '../utils/audio';
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
 import { useBackHandler } from '../utils/backNavigation';
 import { lookupLocalProductByBarcode, isCaseBarcodeMatch } from '../services/localProductDb';
+import { normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 
 export type LotTrackerSubView =
   | 'hub'
@@ -402,34 +403,34 @@ export function LotTrackerScreen({
 
   // Live product search suggestions for New Lot screen
   const matchingProducts = useMemo(() => {
-    const q = productQuery.trim().toLowerCase();
+    const q = normalizeSearchQuery(productQuery);
     if (!q) return [];
     return session.items
       .filter(
         (item) =>
-          item.sku.toLowerCase().includes(q) ||
-          (item.caseBarcode && item.caseBarcode.toLowerCase().includes(q)) ||
-          item.name.toLowerCase().includes(q) ||
-          (item.vendorSku && item.vendorSku.toLowerCase().includes(q)) ||
+          matchesSearch(item.sku, q) ||
+          matchesSearch(item.caseBarcode, q) ||
+          matchesSearch(item.name, q) ||
+          matchesSearch(item.vendorSku, q) ||
           (item.alternateBarcodes &&
-            item.alternateBarcodes.some((b) => b.toLowerCase().includes(q)))
+            item.alternateBarcodes.some((b) => matchesSearch(b, q)))
       )
       .slice(0, 6);
   }, [productQuery, session.items]);
 
   // Live product search suggestions for Rotation Check screen
   const matchingRotationProducts = useMemo(() => {
-    const q = rotationProductQuery.trim().toLowerCase();
+    const q = normalizeSearchQuery(rotationProductQuery);
     if (!q) return [];
     return session.items
       .filter(
         (item) =>
-          item.sku.toLowerCase().includes(q) ||
-          (item.caseBarcode && item.caseBarcode.toLowerCase().includes(q)) ||
-          item.name.toLowerCase().includes(q) ||
-          (item.vendorSku && item.vendorSku.toLowerCase().includes(q)) ||
+          matchesSearch(item.sku, q) ||
+          matchesSearch(item.caseBarcode, q) ||
+          matchesSearch(item.name, q) ||
+          matchesSearch(item.vendorSku, q) ||
           (item.alternateBarcodes &&
-            item.alternateBarcodes.some((b) => b.toLowerCase().includes(q)))
+            item.alternateBarcodes.some((b) => matchesSearch(b, q)))
       )
       .slice(0, 6);
   }, [rotationProductQuery, session.items]);
@@ -600,7 +601,7 @@ export function LotTrackerScreen({
   // Filtered lots for Rotation Check screen
   const rotationCheckLots = useMemo(() => {
     const locFilter = rotationSelectedLocation.trim().toLowerCase();
-    const prodSearch = rotationProductQuery.trim().toLowerCase();
+    const prodSearch = normalizeSearchQuery(rotationProductQuery);
 
     return trackedLots
       .filter((lot) => {
@@ -623,9 +624,9 @@ export function LotTrackerScreen({
 
         if (prodSearch) {
           return (
-            lot.productName.toLowerCase().includes(prodSearch) ||
-            lot.sku.toLowerCase().includes(prodSearch) ||
-            lot.lotCode.toLowerCase().includes(prodSearch)
+            matchesSearch(lot.productName, prodSearch) ||
+            matchesSearch(lot.sku, prodSearch) ||
+            matchesSearch(lot.lotCode, prodSearch)
           );
         }
 
@@ -659,15 +660,15 @@ export function LotTrackerScreen({
 
   // Sort active tracked lots in FEFO (First Expired, First Out) order, or Sold/Depleted lots by most recent sale
   const filteredLots = useMemo(() => {
-    const q = listSearch.trim().toLowerCase();
+    const q = normalizeSearchQuery(listSearch);
     return trackedLots
       .filter((lot) => {
         if (q) {
           const matchesText =
-            lot.productName.toLowerCase().includes(q) ||
-            lot.sku.toLowerCase().includes(q) ||
-            lot.lotCode.toLowerCase().includes(q) ||
-            (lot.location && lot.location.toLowerCase().includes(q));
+            matchesSearch(lot.productName, q) ||
+            matchesSearch(lot.sku, q) ||
+            matchesSearch(lot.lotCode, q) ||
+            matchesSearch(lot.location, q);
           if (!matchesText) return false;
         }
 
@@ -741,19 +742,19 @@ export function LotTrackerScreen({
 
   // Filtered Write-Off records for POS Write-Off Invoice List
   const filteredWriteOffRecords = useMemo(() => {
-    const q = writeOffSearch.trim().toLowerCase();
+    const q = normalizeSearchQuery(writeOffSearch);
     return writeOffRecords
       .filter((rec) => {
         if (writeOffStatusFilter === 'pending_pos' && rec.enteredInPos) return false;
         if (writeOffStatusFilter === 'entered_pos' && !rec.enteredInPos) return false;
         if (q) {
           const matchesText =
-            rec.productName.toLowerCase().includes(q) ||
-            rec.sku.toLowerCase().includes(q) ||
-            (rec.vendorSku && rec.vendorSku.toLowerCase().includes(q)) ||
-            rec.lotCode.toLowerCase().includes(q) ||
-            (rec.location && rec.location.toLowerCase().includes(q)) ||
-            (rec.reason && rec.reason.toLowerCase().includes(q));
+            matchesSearch(rec.productName, q) ||
+            matchesSearch(rec.sku, q) ||
+            matchesSearch(rec.vendorSku, q) ||
+            matchesSearch(rec.lotCode, q) ||
+            matchesSearch(rec.location, q) ||
+            matchesSearch(rec.reason, q);
           if (!matchesText) return false;
         }
         return true;

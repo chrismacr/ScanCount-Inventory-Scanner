@@ -37,7 +37,7 @@ import { AppTopBar } from './AppTopBar';
 import { NumberPad, CountEntryMode } from './NumberPad';
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
 import { soundFx } from '../utils/audio';
-import { toTitleCase } from '../utils/textUtils';
+import { toTitleCase, normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 import { getCombinedVendors, saveCustomVendor } from '../utils/categories';
 import {
   parseSpreadsheetFile,
@@ -838,7 +838,7 @@ export function ReceiveStockScreen({
 
   // Live search suggestions inside Receiving Scanner view (matches invoice lines first, then catalog)
   const receiveScannerSuggestions = useMemo(() => {
-    const q = scannerSearchInput.trim().toLowerCase();
+    const q = normalizeSearchQuery(scannerSearchInput);
     if (!q || !activeReceipt) return [];
 
     const results: Array<{
@@ -856,11 +856,11 @@ export function ReceiveStockScreen({
 
     for (const line of sortedActiveReceiptItems) {
       const matches =
-        line.sku.toLowerCase().includes(q) ||
-        (line.caseBarcode && line.caseBarcode.toLowerCase().includes(q)) ||
-        line.name.toLowerCase().includes(q) ||
-        (line.vendorSku && line.vendorSku.toLowerCase().includes(q)) ||
-        (line.alternateBarcodes && line.alternateBarcodes.some((b) => b.toLowerCase().includes(q)));
+        matchesSearch(line.sku, q) ||
+        matchesSearch(line.caseBarcode, q) ||
+        matchesSearch(line.name, q) ||
+        matchesSearch(line.vendorSku, q) ||
+        (line.alternateBarcodes && line.alternateBarcodes.some((b) => matchesSearch(b, q)));
       if (matches) {
         seenSkus.add(line.sku.trim().toLowerCase());
         results.push({
@@ -882,11 +882,11 @@ export function ReceiveStockScreen({
       const skuKey = item.sku.trim().toLowerCase();
       if (seenSkus.has(skuKey)) continue;
       const matches =
-        item.sku.toLowerCase().includes(q) ||
-        (item.caseBarcode && item.caseBarcode.toLowerCase().includes(q)) ||
-        item.name.toLowerCase().includes(q) ||
-        (item.vendorSku && item.vendorSku.toLowerCase().includes(q)) ||
-        (item.alternateBarcodes && item.alternateBarcodes.some((b) => b.toLowerCase().includes(q)));
+        matchesSearch(item.sku, q) ||
+        matchesSearch(item.caseBarcode, q) ||
+        matchesSearch(item.name, q) ||
+        matchesSearch(item.vendorSku, q) ||
+        (item.alternateBarcodes && item.alternateBarcodes.some((b) => matchesSearch(b, q)));
       if (matches) {
         seenSkus.add(skuKey);
         results.push({
@@ -964,54 +964,54 @@ export function ReceiveStockScreen({
 
   // Search suggestions in Receive view
   const receiveSearchMatches = useMemo(() => {
-    const q = scanSearchInput.trim().toLowerCase();
+    const q = normalizeSearchQuery(scanSearchInput);
     if (!q) return [];
     return session.items
       .filter(
         (item) =>
-          item.sku.toLowerCase().includes(q) ||
-          (item.caseBarcode && item.caseBarcode.toLowerCase().includes(q)) ||
-          item.name.toLowerCase().includes(q) ||
-          (item.vendorSku && item.vendorSku.toLowerCase().includes(q)) ||
+          matchesSearch(item.sku, q) ||
+          matchesSearch(item.caseBarcode, q) ||
+          matchesSearch(item.name, q) ||
+          matchesSearch(item.vendorSku, q) ||
           (item.alternateBarcodes &&
-            item.alternateBarcodes.some((b) => b.toLowerCase().includes(q))) ||
-          (item.vendor && item.vendor.toLowerCase().includes(q))
+            item.alternateBarcodes.some((b) => matchesSearch(b, q))) ||
+          matchesSearch(item.vendor, q)
       )
       .slice(0, 6);
   }, [scanSearchInput, session.items]);
 
   // Search suggestions in Enter Invoices view
   const invoiceCatalogMatches = useMemo(() => {
-    const q = lineSearchQuery.trim().toLowerCase();
+    const q = normalizeSearchQuery(lineSearchQuery);
     if (!q) return [];
     return session.items
       .filter(
         (item) =>
-          item.sku.toLowerCase().includes(q) ||
-          (item.caseBarcode && item.caseBarcode.toLowerCase().includes(q)) ||
-          item.name.toLowerCase().includes(q) ||
-          (item.vendorSku && item.vendorSku.toLowerCase().includes(q)) ||
+          matchesSearch(item.sku, q) ||
+          matchesSearch(item.caseBarcode, q) ||
+          matchesSearch(item.name, q) ||
+          matchesSearch(item.vendorSku, q) ||
           (item.alternateBarcodes &&
-            item.alternateBarcodes.some((b) => b.toLowerCase().includes(q))) ||
-          (item.vendor && item.vendor.toLowerCase().includes(q))
+            item.alternateBarcodes.some((b) => matchesSearch(b, q))) ||
+          matchesSearch(item.vendor, q)
       )
       .slice(0, 6);
   }, [lineSearchQuery, session.items]);
 
   const unplannedLinkCandidates = useMemo(() => {
     if (!showAddUnplannedModal || unplannedModalMode !== 'link') return [];
-    const q = unplannedLinkSearch.trim().toLowerCase();
+    const q = normalizeSearchQuery(unplannedLinkSearch);
     if (!q) return session.items.slice(0, 25);
     return session.items
       .filter(
         (item) =>
-          item.name.toLowerCase().includes(q) ||
-          item.sku.toLowerCase().includes(q) ||
-          (item.caseBarcode && item.caseBarcode.toLowerCase().includes(q)) ||
-          (item.vendorSku && item.vendorSku.toLowerCase().includes(q)) ||
-          (item.vendor && item.vendor.toLowerCase().includes(q)) ||
+          matchesSearch(item.name, q) ||
+          matchesSearch(item.sku, q) ||
+          matchesSearch(item.caseBarcode, q) ||
+          matchesSearch(item.vendorSku, q) ||
+          matchesSearch(item.vendor, q) ||
           (item.alternateBarcodes &&
-            item.alternateBarcodes.some((b) => b.toLowerCase().includes(q)))
+            item.alternateBarcodes.some((b) => matchesSearch(b, q)))
       )
       .slice(0, 30);
   }, [showAddUnplannedModal, unplannedModalMode, unplannedLinkSearch, session.items]);

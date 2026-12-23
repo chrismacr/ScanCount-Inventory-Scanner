@@ -60,3 +60,36 @@ export function toTitleCase(str?: string | null): string {
     })
     .join(' ');
 }
+
+const SEARCH_APOSTROPHE_REGEX = /['’‘ʼ`´]/g;
+
+/**
+ * Normalizes text for search matching by lowercasing and stripping apostrophes
+ * (straight or curly) so typing "jack daniels" matches "Jack Daniel's",
+ * "titos" matches "Tito's", and "jack daniel's" matches "Jack Daniels".
+ */
+export function normalizeForSearch(str?: string | null): string {
+  if (!str) return '';
+  return str.toLowerCase().replace(SEARCH_APOSTROPHE_REGEX, '');
+}
+
+/**
+ * Normalizes a user-entered search query (trimmed, lowercased, apostrophes stripped).
+ */
+export function normalizeSearchQuery(query?: string | null): string {
+  if (!query) return '';
+  return normalizeForSearch(query).trim();
+}
+
+/**
+ * Returns true if `target` contains `normalizedQuery` (expected from `normalizeSearchQuery`),
+ * ignoring case and apostrophes.
+ */
+export function matchesSearch(
+  target: string | null | undefined,
+  normalizedQuery: string
+): boolean {
+  if (!target || !normalizedQuery) return false;
+  return normalizeForSearch(target).includes(normalizedQuery);
+}
+

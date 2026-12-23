@@ -26,6 +26,7 @@ import { soundFx } from '../utils/audio';
 import { loadManagedVendors, resolveVendorDisplayName } from '../utils/categories';
 import { getSaleRecordEffectiveTimeBounds } from '../utils/dbfParser';
 import { ScannerKeyboardButton } from './BluetoothSoftKeyboard';
+import { normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 
 export type HealthSegmentFilter =
   | 'all'
@@ -669,17 +670,17 @@ export function InventoryHealthDashboard({
   }, [healthSummary.rows]);
 
   const filteredRows = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = normalizeSearchQuery(searchQuery);
     const list = healthSummary.rows.filter((row) => {
       if (segmentFilter !== 'all' && row.segment !== segmentFilter) return false;
       if (categoryFilter !== 'ALL' && row.category !== categoryFilter) return false;
       if (q) {
-        const matchSku = row.sku.toLowerCase().includes(q);
-        const matchVSku = (row.vendorSku || '').toLowerCase().includes(q);
-        const matchName = row.name.toLowerCase().includes(q);
-        const matchCat = row.category.toLowerCase().includes(q);
-        const matchVen = row.vendor.toLowerCase().includes(q);
-        const matchLoc = (row.location || '').toLowerCase().includes(q);
+        const matchSku = matchesSearch(row.sku, q);
+        const matchVSku = matchesSearch(row.vendorSku, q);
+        const matchName = matchesSearch(row.name, q);
+        const matchCat = matchesSearch(row.category, q);
+        const matchVen = matchesSearch(row.vendor, q);
+        const matchLoc = matchesSearch(row.location, q);
         return matchSku || matchVSku || matchName || matchCat || matchVen || matchLoc;
       }
       return true;

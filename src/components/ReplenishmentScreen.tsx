@@ -34,7 +34,7 @@ import { SalesAndReorderPanel } from './SalesAndReorderPanel';
 import { CaseRepackPanel } from './CaseRepackPanel';
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
 import { soundFx } from '../utils/audio';
-import { toTitleCase } from '../utils/textUtils';
+import { toTitleCase, normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 import {
   getEffectiveCompanyName,
   getCompanyAddress,
@@ -534,18 +534,18 @@ export function ReplenishmentScreen({
 
   // Live catalog search suggestions when user types in the scanner bar
   const searchSuggestions = useMemo(() => {
-    const q = scanInput.trim().toLowerCase();
+    const q = normalizeSearchQuery(scanInput);
     if (q.length < 2) return [];
     return session.items
       .filter((item) => {
-        if (item.sku.toLowerCase().includes(q)) return true;
-        if (item.name.toLowerCase().includes(q)) return true;
-        if (item.caseBarcode && item.caseBarcode.toLowerCase().includes(q)) return true;
-        if (item.vendorSku && item.vendorSku.toLowerCase().includes(q)) return true;
-        if (item.vendor && item.vendor.toLowerCase().includes(q)) return true;
+        if (matchesSearch(item.sku, q)) return true;
+        if (matchesSearch(item.name, q)) return true;
+        if (matchesSearch(item.caseBarcode, q)) return true;
+        if (matchesSearch(item.vendorSku, q)) return true;
+        if (matchesSearch(item.vendor, q)) return true;
         if (
           item.alternateBarcodes &&
-          item.alternateBarcodes.some((b) => b.toLowerCase().includes(q))
+          item.alternateBarcodes.some((b) => matchesSearch(b, q))
         ) {
           return true;
         }

@@ -31,7 +31,7 @@ import {
 import { InventoryItem, InventorySession } from '../types/inventory';
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
 import { soundFx } from '../utils/audio';
-import { toTitleCase } from '../utils/textUtils';
+import { toTitleCase, normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 import {
   getCombinedCategories,
   saveCustomCategory,
@@ -338,15 +338,15 @@ export function ProductEditor({
 
   // Filtering
   const filteredItems = useMemo(() => {
+    const q = normalizeSearchQuery(searchQuery);
     return session.items.filter((item) => {
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matchSku = item.sku.toLowerCase().includes(q);
-        const matchCase = item.caseBarcode?.toLowerCase().includes(q);
-        const matchVendor = item.vendorSku?.toLowerCase().includes(q);
-        const matchName = item.name.toLowerCase().includes(q);
-        const matchCat = item.category?.toLowerCase().includes(q);
-        const matchLoc = item.location?.toLowerCase().includes(q);
+      if (q) {
+        const matchSku = matchesSearch(item.sku, q);
+        const matchCase = matchesSearch(item.caseBarcode, q);
+        const matchVendor = matchesSearch(item.vendorSku, q);
+        const matchName = matchesSearch(item.name, q);
+        const matchCat = matchesSearch(item.category, q);
+        const matchLoc = matchesSearch(item.location, q);
         if (!matchSku && !matchCase && !matchVendor && !matchName && !matchCat && !matchLoc) {
           return false;
         }

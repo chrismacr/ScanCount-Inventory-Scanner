@@ -43,7 +43,7 @@ import {
 import { previewImportSalesComparison } from '../services/localProductDb';
 import { generateWindowsSingleFilePosSyncBatScript } from '../services/googleDrive';
 import { soundFx } from '../utils/audio';
-import { toTitleCase } from '../utils/textUtils';
+import { toTitleCase, normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 
 export type QuantityTargetField = 'counted' | 'expected';
 export type QuantityApplyMode = 'set' | 'add';
@@ -807,7 +807,7 @@ export function QuantityUploadModal({
 
   // Ranked and filtered catalog products for the manual product picker modal
   const pickerProducts = useMemo(() => {
-    const query = pickerSearchQuery.trim().toLowerCase();
+    const query = normalizeSearchQuery(pickerSearchQuery);
     const rowNameWords = (activePickerRow?.rawName || '')
       .toLowerCase()
       .replace(/[^a-z0-9\s]/g, ' ')
@@ -843,14 +843,14 @@ export function QuantityUploadModal({
 
     const filtered = session.items.filter((item) => {
       if (!query) return true;
-      const matchName = (item.name || '').toLowerCase().includes(query);
-      const matchSku = (item.sku || '').toLowerCase().includes(query);
-      const matchVendorSku = (item.vendorSku || '').toLowerCase().includes(query);
-      const matchVendor = (item.vendor || '').toLowerCase().includes(query);
-      const matchLocation = (item.location || '').toLowerCase().includes(query);
-      const matchCategory = (item.category || '').toLowerCase().includes(query);
+      const matchName = matchesSearch(item.name, query);
+      const matchSku = matchesSearch(item.sku, query);
+      const matchVendorSku = matchesSearch(item.vendorSku, query);
+      const matchVendor = matchesSearch(item.vendor, query);
+      const matchLocation = matchesSearch(item.location, query);
+      const matchCategory = matchesSearch(item.category, query);
       const matchAlt =
-        item.alternateBarcodes?.some((alt) => alt.toLowerCase().includes(query)) || false;
+        item.alternateBarcodes?.some((alt) => matchesSearch(alt, query)) || false;
       return (
         matchName ||
         matchSku ||

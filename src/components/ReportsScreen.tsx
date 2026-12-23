@@ -60,7 +60,7 @@ import {
   TrackedBeverageLot,
 } from '../utils/lotDecoder';
 import { soundFx } from '../utils/audio';
-import { toTitleCase } from '../utils/textUtils';
+import { toTitleCase, normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 import { isSessionFinalized } from '../utils/storage';
 import {
   DEFAULT_LOGO_URL,
@@ -512,7 +512,7 @@ export function ReportsScreen({
 
   const filteredBeverageLots = useMemo(() => {
     if (activeTab !== 'beverage_lots') return [];
-    const q = lotSearchQuery.trim().toLowerCase();
+    const q = normalizeSearchQuery(lotSearchQuery);
     return evaluatedBeverageLots.filter((lot) => {
       if (lotStatusFilter === 'rotation_check') {
         if (lot.quantity <= 0 || !lot.rotation.isCheckNeeded) return false;
@@ -530,11 +530,11 @@ export function ReportsScreen({
 
       if (!q) return true;
       return (
-        lot.productName.toLowerCase().includes(q) ||
-        lot.sku.toLowerCase().includes(q) ||
-        lot.lotCode.toLowerCase().includes(q) ||
-        (lot.location || '').toLowerCase().includes(q) ||
-        (lot.notes || '').toLowerCase().includes(q)
+        matchesSearch(lot.productName, q) ||
+        matchesSearch(lot.sku, q) ||
+        matchesSearch(lot.lotCode, q) ||
+        matchesSearch(lot.location, q) ||
+        matchesSearch(lot.notes, q)
       );
     });
   }, [activeTab, evaluatedBeverageLots, lotStatusFilter, lotSearchQuery]);
@@ -725,7 +725,7 @@ export function ReportsScreen({
   // Filtered Discrepancy Items (computed lazily only when Discrepancy tile is open)
   const discrepancyItems = useMemo(() => {
     if (activeTab !== 'discrepancies') return [];
-    const q = varianceSearch.trim().toLowerCase();
+    const q = normalizeSearchQuery(varianceSearch);
     return reportItems
       .filter((item) => {
         const hasCounted = item.countedQty > 0 || (item.countedQty === 0 && item.lastScannedAt);
@@ -742,14 +742,14 @@ export function ReportsScreen({
         }
 
         if (q) {
-          const matchSku = item.sku.toLowerCase().includes(q);
-          const matchVendor = item.vendorSku?.toLowerCase().includes(q);
-          const matchName = item.name.toLowerCase().includes(q);
-          const matchCat = item.category?.toLowerCase().includes(q);
+          const matchSku = matchesSearch(item.sku, q);
+          const matchVendor = matchesSearch(item.vendorSku, q);
+          const matchName = matchesSearch(item.name, q);
+          const matchCat = matchesSearch(item.category, q);
           const matchLoc =
-            (item.location && item.location.toLowerCase().includes(q)) ||
+            matchesSearch(item.location, q) ||
             getItemCountedLocationEntries(item).some((e) =>
-              e.location.toLowerCase().includes(q)
+              matchesSearch(e.location, q)
             );
           return matchSku || matchVendor || matchName || matchCat || matchLoc;
         }
@@ -1598,7 +1598,7 @@ export function ReportsScreen({
 
   const filteredTopSellerRows = useMemo<TopSellingItemRow[]>(() => {
     if (activeTab !== 'top_sellers') return [];
-    const q = topSellersSearch.trim().toLowerCase();
+    const q = normalizeSearchQuery(topSellersSearch);
     const filtered = allTopSellerRows.filter((row) => {
       if (topSellersCategory !== 'ALL' && (row.category || 'Uncategorized') !== topSellersCategory) {
         return false;
@@ -1613,11 +1613,11 @@ export function ReportsScreen({
         if (rowAbc !== abcFilter) return false;
       }
       if (q) {
-        const matchSku = row.sku.toLowerCase().includes(q);
-        const matchVendorSku = (row.vendorSku || '').toLowerCase().includes(q);
-        const matchName = row.name.toLowerCase().includes(q);
-        const matchCat = (row.category || '').toLowerCase().includes(q);
-        const matchVen = (row.vendor || '').toLowerCase().includes(q);
+        const matchSku = matchesSearch(row.sku, q);
+        const matchVendorSku = matchesSearch(row.vendorSku, q);
+        const matchName = matchesSearch(row.name, q);
+        const matchCat = matchesSearch(row.category, q);
+        const matchVen = matchesSearch(row.vendor, q);
         return matchSku || matchVendorSku || matchName || matchCat || matchVen;
       }
       return true;
@@ -2033,7 +2033,7 @@ export function ReportsScreen({
 
   const vendorReportFilteredProducts = useMemo(() => {
     if (activeTab !== 'top_sellers') return [];
-    const q = vendorReportSearch.trim().toLowerCase();
+    const q = normalizeSearchQuery(vendorReportSearch);
 
     const filtered = allTopSellerRows.filter((row) => {
       const rowVendor = (row.vendor || 'Unassigned').trim() || 'Unassigned';
@@ -2051,12 +2051,12 @@ export function ReportsScreen({
         return false;
       }
       if (q) {
-        const matchSku = row.sku.toLowerCase().includes(q);
-        const matchVendorSku = (row.vendorSku || '').toLowerCase().includes(q);
-        const matchName = row.name.toLowerCase().includes(q);
-        const matchVendor = rowVendor.toLowerCase().includes(q);
-        const matchCategory = rowCategory.toLowerCase().includes(q);
-        const matchItemType = (row.itemType || '').toLowerCase().includes(q);
+        const matchSku = matchesSearch(row.sku, q);
+        const matchVendorSku = matchesSearch(row.vendorSku, q);
+        const matchName = matchesSearch(row.name, q);
+        const matchVendor = matchesSearch(rowVendor, q);
+        const matchCategory = matchesSearch(rowCategory, q);
+        const matchItemType = matchesSearch(row.itemType, q);
         return (
           matchSku ||
           matchVendorSku ||
@@ -2311,7 +2311,7 @@ export function ReportsScreen({
         profit: number;
       }
     >();
-    const q = topSellersSearch.trim().toLowerCase();
+    const q = normalizeSearchQuery(topSellersSearch);
 
     periodSalesRecords.forEach((rec) => {
       const rawSku = (rec.sku || '').trim();
@@ -2326,13 +2326,13 @@ export function ReportsScreen({
       if (topSellersCategory !== 'ALL' && cat !== topSellersCategory) return;
       if (topSellersVendor !== 'ALL' && ven !== topSellersVendor) return;
       if (q) {
-        const skuStr = (matchedItem?.sku || rawSku).toLowerCase();
-        const nameStr = (matchedItem?.name || rawName).toLowerCase();
+        const skuStr = matchedItem?.sku || rawSku;
+        const nameStr = matchedItem?.name || rawName;
         if (
-          !skuStr.includes(q) &&
-          !nameStr.includes(q) &&
-          !cat.toLowerCase().includes(q) &&
-          !ven.toLowerCase().includes(q)
+          !matchesSearch(skuStr, q) &&
+          !matchesSearch(nameStr, q) &&
+          !matchesSearch(cat, q) &&
+          !matchesSearch(ven, q)
         ) {
           return;
         }
@@ -2405,7 +2405,7 @@ export function ReportsScreen({
   // Filtered Sales & Stock-Drop Transaction Log (lazy-computed only on Transactions sub-view)
   const filteredSalesLogRows = useMemo(() => {
     if (activeTab !== 'top_sellers' || salesSubView !== 'transactions') return [];
-    const q = topSellersSearch.trim().toLowerCase();
+    const q = normalizeSearchQuery(topSellersSearch);
     return periodSalesRecords
       .filter((rec) => {
         if (
@@ -2435,19 +2435,19 @@ export function ReportsScreen({
         if (topSellersVendor !== 'ALL' && ven !== topSellersVendor) return false;
 
         if (q) {
-          const skuStr = (matchedItem?.sku || rawSku).toLowerCase();
-          const nameStr = (matchedItem?.name || rawName).toLowerCase();
-          const destStr = (rec.destination || '').toLowerCase();
-          const poStr = (rec.poNumber || rec.invoiceNumber || '').toLowerCase();
-          const fileStr = (rec.sourceFileName || '').toLowerCase();
+          const skuStr = matchedItem?.sku || rawSku;
+          const nameStr = matchedItem?.name || rawName;
+          const destStr = rec.destination || '';
+          const poStr = rec.poNumber || rec.invoiceNumber || '';
+          const fileStr = rec.sourceFileName || '';
           return (
-            skuStr.includes(q) ||
-            nameStr.includes(q) ||
-            cat.toLowerCase().includes(q) ||
-            ven.toLowerCase().includes(q) ||
-            destStr.includes(q) ||
-            poStr.includes(q) ||
-            fileStr.includes(q)
+            matchesSearch(skuStr, q) ||
+            matchesSearch(nameStr, q) ||
+            matchesSearch(cat, q) ||
+            matchesSearch(ven, q) ||
+            matchesSearch(destStr, q) ||
+            matchesSearch(poStr, q) ||
+            matchesSearch(fileStr, q)
           );
         }
         return true;
@@ -2794,7 +2794,7 @@ export function ReportsScreen({
 
   const filteredForecastRows = useMemo<SalesForecastItemRow[]>(() => {
     if (activeTab !== 'top_sellers' || salesSubView !== 'forecast') return [];
-    const q = topSellersSearch.trim().toLowerCase();
+    const q = normalizeSearchQuery(topSellersSearch);
     const list = allForecastRows.filter((row) => {
       if (topSellersCategory !== 'ALL' && row.category !== topSellersCategory) return false;
       if (topSellersVendor !== 'ALL' && (row.vendor || 'Unassigned') !== topSellersVendor) {
@@ -2810,11 +2810,11 @@ export function ReportsScreen({
       if (forecastRiskFilter === 'accelerating' && row.trend !== 'accelerating') return false;
       if (q) {
         return (
-          row.sku.toLowerCase().includes(q) ||
-          (row.vendorSku || '').toLowerCase().includes(q) ||
-          row.name.toLowerCase().includes(q) ||
-          row.category.toLowerCase().includes(q) ||
-          (row.vendor || '').toLowerCase().includes(q)
+          matchesSearch(row.sku, q) ||
+          matchesSearch(row.vendorSku, q) ||
+          matchesSearch(row.name, q) ||
+          matchesSearch(row.category, q) ||
+          matchesSearch(row.vendor, q)
         );
       }
       return true;
@@ -3215,7 +3215,7 @@ export function ReportsScreen({
       }
     });
 
-    const q = topSellersSearch.trim().toLowerCase();
+    const q = normalizeSearchQuery(topSellersSearch);
     const filteredList: (DayNightReportRow & { catalogItem?: InventoryItem })[] = [];
 
     let sumDayUnits = 0;
@@ -3238,15 +3238,15 @@ export function ReportsScreen({
         if (rowAbc !== abcFilter) return;
       }
       if (q) {
-        const catDisplay = formatCategoryDisplay(entry.category).toLowerCase();
-        const matchesSearch =
-          entry.sku.toLowerCase().includes(q) ||
-          (entry.vendorSku || '').toLowerCase().includes(q) ||
-          entry.name.toLowerCase().includes(q) ||
-          entry.category.toLowerCase().includes(q) ||
-          catDisplay.includes(q) ||
-          entry.vendor.toLowerCase().includes(q);
-        if (!matchesSearch) return;
+        const catDisplay = formatCategoryDisplay(entry.category);
+        const matchesQuery =
+          matchesSearch(entry.sku, q) ||
+          matchesSearch(entry.vendorSku, q) ||
+          matchesSearch(entry.name, q) ||
+          matchesSearch(entry.category, q) ||
+          matchesSearch(catDisplay, q) ||
+          matchesSearch(entry.vendor, q);
+        if (!matchesQuery) return;
       }
 
       if (dayNightTierFilter === 'day_only' && entry.dayUnits <= 0) return;
@@ -3641,7 +3641,7 @@ export function ReportsScreen({
 
   const filteredCostChanges = useMemo(() => {
     const managed = loadManagedVendors();
-    const q = costChangeSearch.trim().toLowerCase();
+    const q = normalizeSearchQuery(costChangeSearch);
 
     const filtered = allCostChanges.filter((rec) => {
       if (costChangeDirectionFilter !== 'all' && rec.direction !== costChangeDirectionFilter) {
@@ -3658,12 +3658,12 @@ export function ReportsScreen({
         if (ven !== costChangeVendorFilter) return false;
       }
       if (q) {
-        const matchSku = (rec.sku || '').toLowerCase().includes(q);
-        const matchVendorSku = (rec.vendorSku || '').toLowerCase().includes(q);
-        const matchName = (rec.productName || '').toLowerCase().includes(q);
-        const matchVendor = (rec.vendor || '').toLowerCase().includes(q);
-        const matchCategory = (rec.category || '').toLowerCase().includes(q);
-        const matchSource = (rec.source || '').toLowerCase().includes(q);
+        const matchSku = matchesSearch(rec.sku, q);
+        const matchVendorSku = matchesSearch(rec.vendorSku, q);
+        const matchName = matchesSearch(rec.productName, q);
+        const matchVendor = matchesSearch(rec.vendor, q);
+        const matchCategory = matchesSearch(rec.category, q);
+        const matchSource = matchesSearch(rec.source, q);
         if (
           !matchSku &&
           !matchVendorSku &&

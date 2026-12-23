@@ -46,7 +46,7 @@ import {
   PosSalesCsvRowInput,
 } from '../services/localProductDb';
 import { soundFx } from '../utils/audio';
-import { toTitleCase } from '../utils/textUtils';
+import { toTitleCase, normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 import {
   getEffectiveCompanyName,
   getEffectiveBrandPrefix,
@@ -435,29 +435,29 @@ export function InternalPoUploadModal({
 
   // Search suggestions for linking an unmatched row to a catalog product
   const linkCatalogSuggestions = useMemo(() => {
-    const q = linkSearchQuery.trim().toLowerCase();
+    const q = normalizeSearchQuery(linkSearchQuery);
     if (!q) return session.items.slice(0, 12);
     return session.items
       .filter(
         (item) =>
-          item.name.toLowerCase().includes(q) ||
-          item.sku.toLowerCase().includes(q) ||
-          (item.vendorSku && item.vendorSku.toLowerCase().includes(q)) ||
-          (item.category && item.category.toLowerCase().includes(q))
+          matchesSearch(item.name, q) ||
+          matchesSearch(item.sku, q) ||
+          matchesSearch(item.vendorSku, q) ||
+          matchesSearch(item.category, q)
       )
       .slice(0, 15);
   }, [session.items, linkSearchQuery]);
 
   // Search suggestions for the bottom Quick-Add bar
   const quickAddSuggestions = useMemo(() => {
-    const q = quickAddQuery.trim().toLowerCase();
+    const q = normalizeSearchQuery(quickAddQuery);
     if (!q) return [];
     return session.items
       .filter(
         (item) =>
-          item.name.toLowerCase().includes(q) ||
-          item.sku.toLowerCase().includes(q) ||
-          (item.vendorSku && item.vendorSku.toLowerCase().includes(q))
+          matchesSearch(item.name, q) ||
+          matchesSearch(item.sku, q) ||
+          matchesSearch(item.vendorSku, q)
       )
       .slice(0, 8);
   }, [session.items, quickAddQuery]);

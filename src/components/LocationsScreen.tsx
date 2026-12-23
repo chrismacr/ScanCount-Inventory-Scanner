@@ -36,6 +36,7 @@ import {
 import { LocationBarcodeCard, exportLocationsBarcodePdf } from '../utils/barcode128';
 import { AppTopBar } from './AppTopBar';
 import { soundFx } from '../utils/audio';
+import { normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 
 interface LocationBreadcrumbProps {
   locationPath: string;
@@ -348,7 +349,7 @@ export function LocationsScreen({
   }, [session.items, allLocations, locationProductsMap]);
 
   const filteredLocations = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = normalizeSearchQuery(searchQuery);
     const branchLower = activeBranchFilter.trim().toLowerCase();
     const branchPrefix = branchLower ? `${branchLower} › ` : '';
 
@@ -361,11 +362,11 @@ export function LocationsScreen({
       }
       if (!q) return true;
       return (
-        loc.name.toLowerCase().includes(q) ||
-        (loc.parentLocationName && loc.parentLocationName.toLowerCase().includes(q)) ||
-        (loc.subLocationName && loc.subLocationName.toLowerCase().includes(q)) ||
-        loc.barcode.toLowerCase().includes(q) ||
-        (loc.description && loc.description.toLowerCase().includes(q))
+        matchesSearch(loc.name, q) ||
+        matchesSearch(loc.parentLocationName, q) ||
+        matchesSearch(loc.subLocationName, q) ||
+        matchesSearch(loc.barcode, q) ||
+        matchesSearch(loc.description, q)
       );
     });
   }, [allLocations, searchQuery, activeBranchFilter]);
@@ -1619,15 +1620,15 @@ export function LocationsScreen({
       {popupLocation && (() => {
         const locKeyLower = popupLocation.name.trim().toLowerCase();
         const assignedProducts = locationProductsMap[locKeyLower] || [];
-        const q = popupSearchQuery.trim().toLowerCase();
+        const q = normalizeSearchQuery(popupSearchQuery);
         const filteredAssignedProducts = q
           ? assignedProducts.filter(
               (item) =>
-                item.name.toLowerCase().includes(q) ||
-                item.sku.toLowerCase().includes(q) ||
-                (item.vendorSku && item.vendorSku.toLowerCase().includes(q)) ||
-                (item.category && item.category.toLowerCase().includes(q)) ||
-                (item.location && item.location.toLowerCase().includes(q))
+                matchesSearch(item.name, q) ||
+                matchesSearch(item.sku, q) ||
+                matchesSearch(item.vendorSku, q) ||
+                matchesSearch(item.category, q) ||
+                matchesSearch(item.location, q)
             )
           : assignedProducts;
 

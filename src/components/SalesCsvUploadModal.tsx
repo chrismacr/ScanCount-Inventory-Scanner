@@ -35,7 +35,7 @@ import {
 } from '../services/localProductDb';
 import { parsePdfPoToSpreadsheetData } from '../utils/pdfPoParser';
 import { soundFx } from '../utils/audio';
-import { toTitleCase } from '../utils/textUtils';
+import { toTitleCase, normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 import { getCompanyLogo } from '../utils/branding';
 import { AppTopBar } from './AppTopBar';
 
@@ -560,7 +560,7 @@ export function SalesCsvUploadModal({
   }, [previewRows]);
 
   const filteredPreviewRows = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = normalizeSearchQuery(searchQuery);
     return previewRows.filter((r) => {
       if (previewFilter === 'matched' && !r.matchedItem) return false;
       if (
@@ -573,10 +573,10 @@ export function SalesCsvUploadModal({
       if (previewFilter === 'unmatched' && r.matchedItem) return false;
 
       if (q) {
-        const matchRaw = r.rawSku.toLowerCase().includes(q);
-        const matchEff = r.effectiveSku.toLowerCase().includes(q);
-        const matchName = r.effectiveName.toLowerCase().includes(q);
-        const matchDesc = r.description.toLowerCase().includes(q);
+        const matchRaw = matchesSearch(r.rawSku, q);
+        const matchEff = matchesSearch(r.effectiveSku, q);
+        const matchName = matchesSearch(r.effectiveName, q);
+        const matchDesc = matchesSearch(r.description, q);
         return matchRaw || matchEff || matchName || matchDesc;
       }
       return true;

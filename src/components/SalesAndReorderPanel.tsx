@@ -44,7 +44,7 @@ import {
 import { downloadCsvFile } from '../utils/csvParser';
 import { getEffectiveBrandPrefix, getEffectiveCompanyName } from '../utils/branding';
 import { soundFx } from '../utils/audio';
-import { toTitleCase } from '../utils/textUtils';
+import { toTitleCase, normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 import { resolveVendorDisplayName } from '../utils/categories';
 import { AppTopBar } from './AppTopBar';
 import {
@@ -150,7 +150,7 @@ export function SalesAndReorderPanel({
   const filteredSalesRecords = useMemo(() => {
     const now = Date.now();
     const cutoff = salesWindowDays > 0 ? now - salesWindowDays * 24 * 60 * 60 * 1000 : 0;
-    const q = (mode === 'sales' ? salesSearch : reorderSearch).trim().toLowerCase();
+    const q = normalizeSearchQuery(mode === 'sales' ? salesSearch : reorderSearch);
 
     return salesRecords.filter((rec) => {
       if (salesSourceFilter === 'invoice_dbf' && rec.source !== 'invoice_dbf') return false;
@@ -165,13 +165,13 @@ export function SalesAndReorderPanel({
         if (bounds.valid && bounds.endOfDayMs < cutoff) return false;
       }
       if (mode === 'sales' && q) {
-        const itemName = (rec.itemName || (rec as any).name || '').toLowerCase();
-        const matchSku = rec.sku.toLowerCase().includes(q);
-        const matchName = itemName.includes(q);
+        const itemName = rec.itemName || (rec as any).name || '';
+        const matchSku = matchesSearch(rec.sku, q);
+        const matchName = matchesSearch(itemName, q);
         const resolvedRecVendor = resolveVendorDisplayName(rec.vendor) || rec.vendor || '';
-        const matchVendor = resolvedRecVendor.toLowerCase().includes(q);
-        const matchCat = (rec.category || '').toLowerCase().includes(q);
-        const matchInv = (rec.invoiceNumber || '').toLowerCase().includes(q);
+        const matchVendor = matchesSearch(resolvedRecVendor, q);
+        const matchCat = matchesSearch(rec.category, q);
+        const matchInv = matchesSearch(rec.invoiceNumber, q);
         return matchSku || matchName || matchVendor || matchCat || matchInv;
       }
       return true;
@@ -246,7 +246,7 @@ export function SalesAndReorderPanel({
 
   // Filtered reorder suggestions (with Class A prioritization when enabled)
   const filteredReorderSuggestions = useMemo(() => {
-    const q = reorderSearch.trim().toLowerCase();
+    const q = normalizeSearchQuery(reorderSearch);
     const list = allReorderSuggestions.filter((s) => {
       if (urgencyFilter !== 'all' && s.urgency !== urgencyFilter) return false;
       if (vendorFilter !== 'ALL' && s.vendor !== vendorFilter) return false;
@@ -255,11 +255,11 @@ export function SalesAndReorderPanel({
         if (itemAbc !== abcFilter) return false;
       }
       if (q) {
-        const matchSku = s.sku.toLowerCase().includes(q);
-        const matchVSku = (s.vendorSku || '').toLowerCase().includes(q);
-        const matchName = s.name.toLowerCase().includes(q);
-        const matchVendor = s.vendor.toLowerCase().includes(q);
-        const matchCat = s.category.toLowerCase().includes(q);
+        const matchSku = matchesSearch(s.sku, q);
+        const matchVSku = matchesSearch(s.vendorSku, q);
+        const matchName = matchesSearch(s.name, q);
+        const matchVendor = matchesSearch(s.vendor, q);
+        const matchCat = matchesSearch(s.category, q);
         return matchSku || matchVSku || matchName || matchVendor || matchCat;
       }
       return true;
@@ -376,7 +376,7 @@ export function SalesAndReorderPanel({
 
   // Top-selling products table
   const topSellingProducts = useMemo(() => {
-    const q = salesSearch.trim().toLowerCase();
+    const q = normalizeSearchQuery(salesSearch);
     const list = items
       .map((item) => {
         const m = salesMetricsBySku.get(item.sku.trim().toLowerCase());
@@ -407,12 +407,12 @@ export function SalesAndReorderPanel({
           return false;
         }
         if (q) {
-          const s = row.item.sku.toLowerCase().includes(q);
-          const n = row.item.name.toLowerCase().includes(q);
+          const s = matchesSearch(row.item.sku, q);
+          const n = matchesSearch(row.item.name, q);
           const resolvedVen =
             resolveVendorDisplayName(row.item.vendor) || row.item.vendor || '';
-          const v = resolvedVen.toLowerCase().includes(q);
-          const c = (row.item.category || '').toLowerCase().includes(q);
+          const v = matchesSearch(resolvedVen, q);
+          const c = matchesSearch(row.item.category, q);
           return s || n || v || c;
         }
         return true;

@@ -23,7 +23,7 @@ import {
   exportDeadStockPdf,
 } from '../utils/deadStockAnalyzer';
 import { soundFx } from '../utils/audio';
-import { toTitleCase } from '../utils/textUtils';
+import { toTitleCase, normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 
 interface DeadStockReportViewProps {
   items: InventoryItem[];
@@ -96,7 +96,7 @@ export function DeadStockReportView({
 
   // Filtered rows according to Stock Level Filter, Category, Vendor, and Search
   const filteredRows = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = normalizeSearchQuery(searchQuery);
     return allInactiveRows.filter((row) => {
       if (stockFilter === 'low_stock' && !row.isLowStock) return false;
       if (stockFilter === 'all_stocked' && row.currentStock <= 0) return false;
@@ -107,12 +107,12 @@ export function DeadStockReportView({
       if (vendorFilter !== 'ALL' && row.vendor !== vendorFilter) return false;
 
       if (q) {
-        const matchSku = row.sku.toLowerCase().includes(q);
-        const matchVSku = (row.vendorSku || '').toLowerCase().includes(q);
-        const matchName = row.name.toLowerCase().includes(q);
-        const matchCat = row.category.toLowerCase().includes(q);
-        const matchVen = row.vendor.toLowerCase().includes(q);
-        const matchLoc = (row.location || '').toLowerCase().includes(q);
+        const matchSku = matchesSearch(row.sku, q);
+        const matchVSku = matchesSearch(row.vendorSku, q);
+        const matchName = matchesSearch(row.name, q);
+        const matchCat = matchesSearch(row.category, q);
+        const matchVen = matchesSearch(row.vendor, q);
+        const matchLoc = matchesSearch(row.location, q);
         return matchSku || matchVSku || matchName || matchCat || matchVen || matchLoc;
       }
 

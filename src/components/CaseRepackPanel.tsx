@@ -38,7 +38,7 @@ import {
   loadTrackedBeverageLots,
 } from '../utils/lotDecoder';
 import { soundFx } from '../utils/audio';
-import { toTitleCase } from '../utils/textUtils';
+import { toTitleCase, normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 
 interface CaseRepackPanelProps {
   items: InventoryItem[];
@@ -222,16 +222,16 @@ export function CaseRepackPanel({
 
   // Search suggestions for Source Case SKU
   const sourceSuggestions = useMemo(() => {
-    const q = sourceSearch.trim().toLowerCase();
+    const q = normalizeSearchQuery(sourceSearch);
     if (!q) return [];
     return items
       .filter((item) => {
         if (item.id === selectedTargetId) return false;
         return (
-          item.sku.toLowerCase().includes(q) ||
-          item.name.toLowerCase().includes(q) ||
-          (item.vendorSku && item.vendorSku.toLowerCase().includes(q)) ||
-          (item.caseBarcode && item.caseBarcode.toLowerCase().includes(q))
+          matchesSearch(item.sku, q) ||
+          matchesSearch(item.name, q) ||
+          matchesSearch(item.vendorSku, q) ||
+          matchesSearch(item.caseBarcode, q)
         );
       })
       .slice(0, 6);
@@ -239,15 +239,15 @@ export function CaseRepackPanel({
 
   // Search suggestions for Target 6-Pack / 8-Pack SKU
   const targetSuggestions = useMemo(() => {
-    const q = targetSearch.trim().toLowerCase();
+    const q = normalizeSearchQuery(targetSearch);
     if (!q) return [];
     return items
       .filter((item) => {
         if (item.id === selectedSourceId) return false;
         return (
-          item.sku.toLowerCase().includes(q) ||
-          item.name.toLowerCase().includes(q) ||
-          (item.vendorSku && item.vendorSku.toLowerCase().includes(q))
+          matchesSearch(item.sku, q) ||
+          matchesSearch(item.name, q) ||
+          matchesSearch(item.vendorSku, q)
         );
       })
       .slice(0, 6);

@@ -23,7 +23,7 @@ import {
   Pencil,
 } from 'lucide-react';
 import { InventorySession, InventoryItem } from '../types/inventory';
-import { toTitleCase } from '../utils/textUtils';
+import { toTitleCase, normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 import { downloadCsvFile } from '../utils/csvParser';
 import { soundFx } from '../utils/audio';
 import {
@@ -259,9 +259,9 @@ export function Dashboard({
     let result = groupedData;
 
     // Filter by search query
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      result = result.filter((g) => g.name.toLowerCase().includes(q));
+    const q = normalizeSearchQuery(searchQuery);
+    if (q) {
+      result = result.filter((g) => matchesSearch(g.name, q));
     }
 
     // Filter by discrepancy status

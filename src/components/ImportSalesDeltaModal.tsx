@@ -15,7 +15,7 @@ import { exportImportSalesSummaryPdf } from '../utils/salesPdfExport';
 import { queueItemsToScanToOrder } from '../services/localProductDb';
 import { getEffectiveBrandPrefix } from '../utils/branding';
 import { soundFx } from '../utils/audio';
-import { toTitleCase } from '../utils/textUtils';
+import { toTitleCase, normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 
 interface ImportSalesDeltaModalProps {
   summary: ImportSalesComparisonSummary;
@@ -40,14 +40,14 @@ export function ImportSalesDeltaModal({
   const [queueToast, setQueueToast] = useState<string | null>(null);
 
   const filteredItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = normalizeSearchQuery(searchQuery);
     return summary.items.filter((row) => {
       if (filterMode === 'sales_only' && row.unitsSold <= 0) return false;
       if (q) {
-        const matchSku = row.sku.toLowerCase().includes(q);
-        const matchName = row.name.toLowerCase().includes(q);
-        const matchCat = (row.category || '').toLowerCase().includes(q);
-        const matchVendor = (row.vendor || '').toLowerCase().includes(q);
+        const matchSku = matchesSearch(row.sku, q);
+        const matchName = matchesSearch(row.name, q);
+        const matchCat = matchesSearch(row.category, q);
+        const matchVendor = matchesSearch(row.vendor, q);
         return matchSku || matchName || matchCat || matchVendor;
       }
       return true;
