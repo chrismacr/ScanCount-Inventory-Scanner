@@ -17,6 +17,7 @@ import {
   Copy,
   Check,
   FolderSync,
+  MapPin,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { InventorySession } from '../types/inventory';
@@ -24,6 +25,8 @@ import {
   ensurePersistentStorage,
   exportFullDatabaseBackup,
   restoreFullDatabaseBackup,
+  exportProductLocationsBackup,
+  restoreProductLocationsBackup,
 } from '../services/localProductDb';
 import {
   downloadJsonBackupFile,
@@ -114,6 +117,8 @@ export function DatabaseSafetyModal({
   const [isCheckingDriveBackup, setIsCheckingDriveBackup] = useState<boolean>(false);
   const [isCheckingDriveRestore, setIsCheckingDriveRestore] = useState<boolean>(false);
   const [isConnectingDrive, setIsConnectingDrive] = useState<boolean>(false);
+  const [isExportingLocations, setIsExportingLocations] = useState<boolean>(false);
+  const [isRestoringLocations, setIsRestoringLocations] = useState<boolean>(false);
 
   const [pendingDriveOverwrite, setPendingDriveOverwrite] = useState<DriveBackupFileMeta | null>(
     null
@@ -405,6 +410,77 @@ export function DatabaseSafetyModal({
     }
   };
 
+  const handleExportLocationsBackup = async () => {
+    setIsExportingLocations(true);
+    soundFx.playKeyClick();
+    try {
+      const json = await exportProductLocationsBackup(session.items);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const filename = `scancount_locations_backup_${dateStr}.json`;
+      const result = await downloadJsonBackupFile(json, filename);
+      soundFx.playCountConfirmed();
+      showToast(
+        result === 'shared'
+          ? 'Product locations backup ready to save or share on your Android device!'
+          : 'Product locations backup downloaded to your device Downloads folder!',
+        'success'
+      );
+    } catch (err: any) {
+      console.error('Locations backup export error:', err);
+      showToast(`Failed to export locations backup: ${err.message || 'Unknown error'}`, 'error');
+    } finally {
+      setIsExportingLocations(false);
+    }
+  };
+
+  const handleShareLocationsBackup = async () => {
+    setIsExportingLocations(true);
+    soundFx.playKeyClick();
+    try {
+      const json = await exportProductLocationsBackup(session.items);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const filename = `scancount_locations_backup_${dateStr}.json`;
+      const blob = new Blob([json], { type: 'application/json' });
+      const res = await shareInventoryFile(blob, filename, 'ScanCount Product Locations Backup');
+      soundFx.playCountConfirmed();
+      showToast(
+        res === 'shared'
+          ? 'Opened share sheet for product locations backup (.json).'
+          : 'Product locations backup downloaded to your device.',
+        'success'
+      );
+    } catch (err: any) {
+      console.error('Locations backup share error:', err);
+      showToast(`Failed to share locations backup: ${err.message || 'Unknown error'}`, 'error');
+    } finally {
+      setIsExportingLocations(false);
+    }
+  };
+
+  const handleLocationsFileRestore = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setIsRestoringLocations(true);
+    soundFx.playKeyClick();
+    try {
+      const text = await file.text();
+      const res = await restoreProductLocationsBackup(text, restoreMode, session.items);
+      soundFx.playCountConfirmed();
+      showToast(res.message, 'success');
+      if (onRefreshData) {
+        onRefreshData({ fullSessionReload: true });
+      }
+    } catch (err: any) {
+      console.error('Locations restore error:', err);
+      soundFx.playNotFound();
+      showToast(err.message || 'Invalid or corrupt locations backup JSON file.', 'error');
+    } finally {
+      setIsRestoringLocations(false);
+      e.target.value = '';
+    }
+  };
+
   const handleRequestPersistentStorage = async () => {
     soundFx.playKeyClick();
     const status = await ensurePersistentStorage();
@@ -495,8 +571,12 @@ export function DatabaseSafetyModal({
         res.result?.dateRangeStart && res.result?.dateRangeEnd
           ? ` · ${res.result.dateRangeStart} → ${res.result.dateRangeEnd}`
           : '';
+      const shelfSuffix =
+        res.result?.shelfReplenishment && res.result.shelfReplenishment.totalSkusAffected > 0
+          ? ` · +${res.result.shelfReplenishment.totalSkusAffected} SKU${res.result.shelfReplenishment.totalSkusAffected === 1 ? '' : 's'} to Shelf Pull`
+          : '';
       showToast(
-        `Synced ${res.fileName}: ${res.result?.addedCount ?? 0} new sales (${res.result?.totalUnitsAdded ?? 0} units${rangeSuffix} · ${(res.result?.totalSalesCount ?? 0).toLocaleString()} stored).`,
+        `Synced ${res.fileName}: ${res.result?.addedCount ?? 0} new sales (${res.result?.totalUnitsAdded ?? 0} units${rangeSuffix} · ${(res.result?.totalSalesCount ?? 0).toLocaleString()} stored${shelfSuffix}).`,
         'success'
       );
       onRefreshData?.();
@@ -524,8 +604,12 @@ export function DatabaseSafetyModal({
         res.dateRangeStart && res.dateRangeEnd
           ? ` · ${res.dateRangeStart} → ${res.dateRangeEnd}`
           : '';
+      const shelfSuffix =
+        res.shelfReplenishment && res.shelfReplenishment.totalSkusAffected > 0
+          ? ` · +${res.shelfReplenishment.totalSkusAffected} SKU${res.shelfReplenishment.totalSkusAffected === 1 ? '' : 's'} to Shelf Pull`
+          : '';
       showToast(
-        `Synced ${file.name}: ${res.addedCount} new sales (${res.totalUnitsAdded} units${rangeSuffix} · ${res.totalSalesCount.toLocaleString()} stored).`,
+        `Synced ${file.name}: ${res.addedCount} new sales (${res.totalUnitsAdded} units${rangeSuffix} · ${res.totalSalesCount.toLocaleString()} stored${shelfSuffix}).`,
         'success'
       );
       onRefreshData?.();
@@ -1499,7 +1583,7 @@ export function DatabaseSafetyModal({
                   <span>Local Backup (.json)</span>
                 </div>
                 <p className="text-[11px] text-slate-400 leading-normal">
-                  Download or share a complete portable backup of all products, counts, and history.
+                  Download or share a complete portable backup of all products, product locations, counts, and history.
                 </p>
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button
@@ -1541,6 +1625,52 @@ export function DatabaseSafetyModal({
                   Refresh and verify all products saved in your device&apos;s offline database.
                 </p>
               </button>
+            </div>
+
+            {/* Dedicated Product Locations Backup & Restore */}
+            <div className="p-3 rounded-xl bg-slate-900 border border-emerald-500/25 space-y-2">
+              <div className="flex items-center gap-2 text-emerald-400 font-bold text-xs">
+                <MapPin className="w-4 h-4" />
+                <span>Product Locations Backup (.json)</span>
+              </div>
+              <p className="text-[11px] text-slate-400 leading-normal">
+                Export or restore saved locations, hierarchy, barcodes, and per-SKU location assignments without overwriting prices or stock.
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={handleExportLocationsBackup}
+                  disabled={isExportingLocations}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{isExportingLocations ? 'Saving...' : 'Download Locations .json'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleShareLocationsBackup}
+                  disabled={isExportingLocations}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/30 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Share</span>
+                </button>
+                <label className="px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 hover:border-emerald-400 text-slate-200 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors">
+                  <Upload className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>
+                    {isRestoringLocations
+                      ? 'Restoring...'
+                      : `Restore (${restoreMode === 'merge' ? 'Merge' : 'Replace'})`}
+                  </span>
+                  <input
+                    type="file"
+                    accept=".json"
+                    onChange={handleLocationsFileRestore}
+                    disabled={isRestoringLocations}
+                    className="hidden"
+                  />
+                </label>
+              </div>
             </div>
 
             {/* Restore from File */}

@@ -2228,24 +2228,74 @@ export function ProductsScreen({
 
               <div className="bg-slate-950 border border-amber-500/30 rounded-xl p-3 space-y-1">
                 <span className="text-[10px] font-mono uppercase text-amber-300 block">
-                  Day Price (CUST_NUM 6)
+                  Day Price
                 </span>
-                <span className="font-mono font-bold text-amber-300 tabular-nums block">
-                  {viewingProduct.dayPrice !== undefined
-                    ? `$${viewingProduct.dayPrice.toFixed(2)}`
-                    : '—'}
-                </span>
+                <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                  <span className="font-mono font-bold text-amber-300 tabular-nums">
+                    {viewingProduct.dayPrice !== undefined
+                      ? `$${viewingProduct.dayPrice.toFixed(2)}`
+                      : '—'}
+                  </span>
+                  {viewingProduct.dayPrice !== undefined &&
+                    viewingProduct.dayPrice > 0 &&
+                    viewingProduct.cost !== undefined &&
+                    viewingProduct.cost >= 0 && (() => {
+                      const dayMargin =
+                        ((viewingProduct.dayPrice - viewingProduct.cost) /
+                          viewingProduct.dayPrice) *
+                        100;
+                      const marginColor =
+                        dayMargin < 0
+                          ? 'text-rose-400'
+                          : dayMargin < 15
+                          ? 'text-amber-300/90'
+                          : 'text-emerald-400/90';
+                      return (
+                        <span
+                          className={`font-mono text-[11px] font-bold tabular-nums ${marginColor}`}
+                          title="Gross Margin %"
+                        >
+                          {dayMargin.toFixed(1)}%
+                        </span>
+                      );
+                    })()}
+                </div>
               </div>
 
               <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1">
                 <span className="text-[10px] font-mono uppercase text-slate-400 block">
                   Night Price
                 </span>
-                <span className="font-mono font-bold text-emerald-400 tabular-nums block">
-                  {viewingProduct.sellingPrice !== undefined
-                    ? `$${viewingProduct.sellingPrice.toFixed(2)}`
-                    : '—'}
-                </span>
+                <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                  <span className="font-mono font-bold text-emerald-400 tabular-nums">
+                    {viewingProduct.sellingPrice !== undefined
+                      ? `$${viewingProduct.sellingPrice.toFixed(2)}`
+                      : '—'}
+                  </span>
+                  {viewingProduct.sellingPrice !== undefined &&
+                    viewingProduct.sellingPrice > 0 &&
+                    viewingProduct.cost !== undefined &&
+                    viewingProduct.cost >= 0 && (() => {
+                      const nightMargin =
+                        ((viewingProduct.sellingPrice - viewingProduct.cost) /
+                          viewingProduct.sellingPrice) *
+                        100;
+                      const marginColor =
+                        nightMargin < 0
+                          ? 'text-rose-400'
+                          : nightMargin < 15
+                          ? 'text-amber-300/90'
+                          : 'text-emerald-400/90';
+                      return (
+                        <span
+                          className={`font-mono text-[11px] font-bold tabular-nums ${marginColor}`}
+                          title="Gross Margin %"
+                        >
+                          {nightMargin.toFixed(1)}%
+                        </span>
+                      );
+                    })()}
+                </div>
               </div>
 
               <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1">

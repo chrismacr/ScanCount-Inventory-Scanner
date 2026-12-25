@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useLayoutEffect } from 'react';
+import React, { useState, useMemo, useEffect, useLayoutEffect } from 'react';
 import {
   MapPin,
   Plus,
@@ -16,6 +16,12 @@ import {
   FileDown,
   Check,
   ChevronRight,
+  ChevronDown,
+  Download,
+  Upload,
+  ExternalLink,
+  History,
+  ShieldCheck,
 } from 'lucide-react';
 import { InventoryItem, InventorySession, LocationRecord } from '../types/inventory';
 import {
@@ -33,6 +39,18 @@ import {
   splitLocationSegments,
   MAX_LOCATION_LEVELS,
 } from '../utils/locations';
+import {
+  LOCATIONS_UPDATED_EVENT,
+  ProductLocationsSnapshot,
+  loadProductLocationsSnapshots,
+  saveProductLocationsSnapshot,
+  deleteProductLocationsSnapshot,
+} from '../utils/locationsBackup';
+import {
+  exportProductLocationsBackup,
+  restoreProductLocationsBackup,
+} from '../services/localProductDb';
+import { downloadJsonBackupFile, shareInventoryFile } from '../utils/csvParser';
 import { LocationBarcodeCard, exportLocationsBarcodePdf } from '../utils/barcode128';
 import { AppTopBar } from './AppTopBar';
 import { soundFx } from '../utils/audio';
@@ -202,9 +220,27 @@ export function LocationsScreen({
 
   const [locToDelete, setLocToDelete] = useState<LocationRecord | null>(null);
   const [showPrintSheet, setShowPrintSheet] = useState<boolean>(false);
+  const [showBackupPanel, setShowBackupPanel] = useState<boolean>(false);
+  const [locRestoreMode, setLocRestoreMode] = useState<'merge' | 'replace'>('merge');
+  const [isBackingUpLocations, setIsBackingUpLocations] = useState<boolean>(false);
+  const [isRestoringLocations, setIsRestoringLocations] = useState<boolean>(false);
+  const [locationSnapshots, setLocationSnapshots] = useState<ProductLocationsSnapshot[]>(() =>
+    loadProductLocationsSnapshots()
+  );
   const [popupLocation, setPopupLocation] = useState<LocationRecord | null>(null);
   const [popupSearchQuery, setPopupSearchQuery] = useState<string>('');
   const [banner, setBanner] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleExternalUpdate = () => {
+      setSavedLocations(loadLocations());
+    };
+    window.addEventListener(LOCATIONS_UPDATED_EVENT, handleExternalUpdate);
+    return () => {
+      window.removeEventListener(LOCATIONS_UPDATED_EVENT, handleExternalUpdate);
+    };
+  }, []);
 
   const openLocationProductsPopup = (loc: LocationRecord, hasAssignedProducts: boolean) => {
     if (!hasAssignedProducts) return;
@@ -228,7 +264,146 @@ export function LocationsScreen({
     setBanner({ text, type });
     setTimeout(() => {
       setBanner((prev) => (prev?.text === text ? null : prev));
-    }, 4000);
+    }, 4500);
+  };
+
+  const assignedProductsCount = useMemo(
+    () =>
+      session.items.filter(
+        (item) =>
+          Boolean(item.location?.trim()) ||
+          Boolean(item.locationCounts && Object.keys(item.locationCounts).length > 0) ||
+          (item.floorShelfCapacity !== undefined && item.floorShelfCapacity > 0) ||
+          (item.backroomCapacity !== undefined && item.backroomCapacity > 0)
+      ).length,
+    [session.items]
+  );
+
+  const handleDownloadLocationsBackup = async () => {
+    setIsBackingUpLocations(true);
+    soundFx.playKeyClick();
+    try {
+      const json = await exportProductLocationsBackup(session.items);
+      saveProductLocationsSnapshot(session.items, 'Auto-saved before download');
+      setLocationSnapshots(loadProductLocationsSnapshots());
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const filename = `scancount_locations_backup_${dateStr}.json`;
+      const result = await downloadJsonBackupFile(json, filename);
+      soundFx.playCountConfirmed();
+      showBanner(
+        result === 'shared'
+          ? 'Product locations backup ready to save or share on your device!'
+          : `Downloaded ${filename} (${allLocations.length} locations, ${assignedProductsCount} products).`,
+        'success'
+      );
+    } catch (err: any) {
+      soundFx.playNotFound();
+      showBanner(`Failed to export locations backup: ${err?.message || 'Unknown error'}`, 'error');
+    } finally {
+      setIsBackingUpLocations(false);
+    }
+  };
+
+  const handleShareLocationsBackup = async () => {
+    setIsBackingUpLocations(true);
+    soundFx.playKeyClick();
+    try {
+      const json = await exportProductLocationsBackup(session.items);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const filename = `scancount_locations_backup_${dateStr}.json`;
+      const blob = new Blob([json], { type: 'application/json' });
+      const res = await shareInventoryFile(blob, filename, 'ScanCount Product Locations Backup');
+      soundFx.playCountConfirmed();
+      showBanner(
+        res === 'shared'
+          ? 'Opened share sheet for product locations backup (.json).'
+          : `Saved ${filename} to your device.`,
+        'success'
+      );
+    } catch (err: any) {
+      soundFx.playNotFound();
+      showBanner(`Failed to share locations backup: ${err?.message || 'Unknown error'}`, 'error');
+    } finally {
+      setIsBackingUpLocations(false);
+    }
+  };
+
+  const handleSaveLocationSnapshot = () => {
+    soundFx.playKeyClick();
+    const snap = saveProductLocationsSnapshot(session.items);
+    setLocationSnapshots(loadProductLocationsSnapshots());
+    soundFx.playCountConfirmed();
+    showBanner(
+      `Saved on-device snapshot (${snap.totalLocations} locations, ${snap.totalAssignedProducts} products).`,
+      'success'
+    );
+  };
+
+  const handleRestoreLocationsFromJson = async (jsonString: string) => {
+    setIsRestoringLocations(true);
+    soundFx.playKeyClick();
+    try {
+      const res = await restoreProductLocationsBackup(
+        jsonString,
+        locRestoreMode,
+        session.items
+      );
+      setSavedLocations(loadLocations());
+
+      const updatedBySku = new Map<string, InventoryItem>();
+      for (const item of res.updatedItems) {
+        updatedBySku.set(item.sku.trim().toLowerCase(), item);
+      }
+
+      const nextSessionItems = session.items.map((item) => {
+        const hit = updatedBySku.get(item.sku.trim().toLowerCase());
+        if (!hit) return item;
+        return {
+          ...item,
+          location: hit.location,
+          locationCounts: hit.locationCounts,
+          floorShelfCapacity: hit.floorShelfCapacity,
+          backroomCapacity: hit.backroomCapacity,
+        };
+      });
+
+      onUpdateSession({
+        ...session,
+        items: nextSessionItems,
+        updatedAt: new Date().toISOString(),
+      });
+      if (onBulkSaveProducts) {
+        onBulkSaveProducts(nextSessionItems);
+      }
+
+      soundFx.playCountConfirmed();
+      showBanner(res.message, 'success');
+    } catch (err: any) {
+      soundFx.playNotFound();
+      showBanner(err?.message || 'Could not restore product locations backup.', 'error');
+    } finally {
+      setIsRestoringLocations(false);
+    }
+  };
+
+  const handleLocationsFileRestore = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      await handleRestoreLocationsFromJson(text);
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleRestoreSnapshot = async (snap: ProductLocationsSnapshot) => {
+    await handleRestoreLocationsFromJson(JSON.stringify(snap.payload));
+  };
+
+  const handleDeleteSnapshot = (snapshotId: string) => {
+    soundFx.playKeyClick();
+    setLocationSnapshots(deleteProductLocationsSnapshot(snapshotId));
   };
 
   // Merge saved locations with any locations discovered in catalog/session items
@@ -1058,6 +1233,178 @@ export function LocationsScreen({
               </button>
             </div>
           </form>
+        </section>
+
+        {/* Section 1.5: Product Locations Backup & Restore */}
+        <section className="bg-slate-900 border border-slate-800 rounded-2xl sm:rounded-3xl overflow-hidden shadow-md">
+          <button
+            type="button"
+            onClick={() => {
+              soundFx.playKeyClick();
+              setShowBackupPanel((prev) => !prev);
+            }}
+            className="w-full px-4 sm:px-6 py-3.5 sm:py-4 flex items-center justify-between gap-3 text-left hover:bg-slate-800/40 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-extrabold text-white">
+                  Product Locations Backup &amp; Restore
+                </h2>
+                <p className="text-xs text-slate-400 truncate">
+                  {allLocations.length} saved location{allLocations.length === 1 ? '' : 's'} &middot;{' '}
+                  {assignedProductsCount} product{assignedProductsCount === 1 ? '' : 's'} with assigned locations
+                  {locationSnapshots.length > 0
+                    ? ` · ${locationSnapshots.length} snapshot${locationSnapshots.length === 1 ? '' : 's'}`
+                    : ''}
+                </p>
+              </div>
+            </div>
+            <ChevronDown
+              className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                showBackupPanel ? 'rotate-180 text-amber-400' : ''
+              }`}
+            />
+          </button>
+
+          {showBackupPanel && (
+            <div className="px-4 sm:px-6 pb-5 pt-1 border-t border-slate-800/80 space-y-4">
+              <p className="text-xs text-slate-400 leading-relaxed pt-2">
+                Export or restore all shelf &amp; aisle locations, hierarchy levels, location barcodes, Sales Floor flags, and per-SKU product location assignments without changing prices, costs, or stock counts. Saved locations are also included automatically in Full &amp; Google Drive backups.
+              </p>
+
+              {/* Export & Quick Snapshot Actions */}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadLocationsBackup}
+                  disabled={isBackingUpLocations}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer transition-colors shadow-sm"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{isBackingUpLocations ? 'Exporting...' : 'Download Locations (.json)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleShareLocationsBackup}
+                  disabled={isBackingUpLocations}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-amber-500/35 text-amber-300 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Share / Save to Phone</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveLocationSnapshot}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-emerald-500/35 text-emerald-300 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>Save On-Device Snapshot</span>
+                </button>
+              </div>
+
+              {/* Restore from File */}
+              <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-slate-200 flex items-center gap-2">
+                    <Upload className="w-4 h-4 text-emerald-400" />
+                    <span>Restore Locations from Backup (.json)</span>
+                  </span>
+                  <div className="flex items-center gap-3 text-xs">
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="locRestoreMode"
+                        value="merge"
+                        checked={locRestoreMode === 'merge'}
+                        onChange={() => setLocRestoreMode('merge')}
+                        className="text-emerald-500"
+                      />
+                      <span className="text-emerald-400 font-semibold">Merge (Safe)</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="locRestoreMode"
+                        value="replace"
+                        checked={locRestoreMode === 'replace'}
+                        onChange={() => setLocRestoreMode('replace')}
+                        className="text-rose-500"
+                      />
+                      <span className="text-slate-400">Replace</span>
+                    </label>
+                  </div>
+                </div>
+
+                <label className="block w-full px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-emerald-400 text-xs text-slate-200 font-mono text-center cursor-pointer transition-colors">
+                  <span>
+                    {isRestoringLocations
+                      ? 'Restoring product locations...'
+                      : 'Choose Locations or Full Database .json Backup'}
+                  </span>
+                  <input
+                    type="file"
+                    accept=".json"
+                    onChange={handleLocationsFileRestore}
+                    disabled={isRestoringLocations}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              {/* Recent On-Device Snapshots */}
+              {locationSnapshots.length > 0 && (
+                <div className="space-y-2">
+                  <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-400 block">
+                    Recent On-Device Snapshots (Up to 5)
+                  </span>
+                  <div className="space-y-2">
+                    {locationSnapshots.map((snap) => (
+                      <div
+                        key={snap.id}
+                        className="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <span className="text-xs font-bold text-slate-200 block truncate">
+                            {snap.label}
+                          </span>
+                          <span className="text-[11px] text-slate-400 font-mono">
+                            {new Date(snap.createdAt).toLocaleString([], {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: 'numeric',
+                              minute: '2-digit',
+                            })}{' '}
+                            &middot; {snap.totalLocations} locs &middot; {snap.totalAssignedProducts} products
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleRestoreSnapshot(snap)}
+                            disabled={isRestoringLocations}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-bold text-xs cursor-pointer transition-colors"
+                          >
+                            Restore ({locRestoreMode === 'merge' ? 'Merge' : 'Replace'})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSnapshot(snap.id)}
+                            className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-500/20 border border-slate-800 hover:border-rose-500/35 text-slate-400 hover:text-rose-300 cursor-pointer transition-colors"
+                            title="Delete snapshot"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </section>
 
         {/* Section 2: Saved & Catalog Locations List */}

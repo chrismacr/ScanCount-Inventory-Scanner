@@ -724,6 +724,30 @@ export function SalesCsvUploadModal({
                 </div>
               </div>
 
+              {uploadSuccessResult.shelfReplenishment &&
+                uploadSuccessResult.shelfReplenishment.totalSkusAffected > 0 && (
+                  <div className="max-w-xl mx-auto px-4 py-2.5 rounded-2xl bg-sky-500/10 border border-sky-500/30 text-xs text-sky-200 font-semibold">
+                    Added{' '}
+                    <span className="font-mono font-black text-sky-300">
+                      +{uploadSuccessResult.shelfReplenishment.totalUnitsAdded} unit
+                      {uploadSuccessResult.shelfReplenishment.totalUnitsAdded === 1 ? '' : 's'}
+                    </span>{' '}
+                    across{' '}
+                    <span className="font-mono font-black text-white">
+                      {uploadSuccessResult.shelfReplenishment.totalSkusAffected} SKU
+                      {uploadSuccessResult.shelfReplenishment.totalSkusAffected === 1 ? '' : 's'}
+                    </span>{' '}
+                    to Shelf Replenishment
+                    {uploadSuccessResult.shelfReplenishment.skippedOutOfStock > 0 && (
+                      <span className="text-slate-400 font-mono">
+                        {' '}
+                        ({uploadSuccessResult.shelfReplenishment.skippedOutOfStock} out-of-stock skipped)
+                      </span>
+                    )}
+                    .
+                  </div>
+                )}
+
               <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
                 <button
                   type="button"

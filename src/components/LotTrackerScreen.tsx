@@ -65,6 +65,7 @@ import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
 import { useBackHandler } from '../utils/backNavigation';
 import { lookupLocalProductByBarcode, isCaseBarcodeMatch } from '../services/localProductDb';
 import { normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
+import { findItemByBarcodeWithCheckDigit } from '../utils/barcodeMatch';
 
 export type LotTrackerSubView =
   | 'hub'
@@ -310,46 +311,12 @@ export function LotTrackerScreen({
 
   const lotInputRef = React.useRef<HTMLInputElement | null>(null);
 
-  // Find a catalog product by exact or leading-zero stripped barcode/SKU/Case Barcode/Vendor SKU
+  // Find a catalog product by exact, leading-zero stripped, or GS1 Mod-10 check-digit barcode match
   const findProductByBarcode = React.useCallback(
     (rawCode: string): InventoryItem | undefined => {
       const clean = rawCode.trim();
       if (!clean) return undefined;
-      const cleanLower = clean.toLowerCase();
-      const cleanZero = cleanLower.replace(/^0+/, '');
-
-      const sessionMatch = session.items.find((item) => {
-        const skuLower = item.sku.trim().toLowerCase();
-        const caseLower = (item.caseBarcode || '').trim().toLowerCase();
-        const vSkuLower = (item.vendorSku || '').trim().toLowerCase();
-
-        if (
-          skuLower === cleanLower ||
-          (caseLower && caseLower === cleanLower) ||
-          (vSkuLower && vSkuLower === cleanLower)
-        ) {
-          return true;
-        }
-        if (cleanZero.length >= 4) {
-          if (skuLower.replace(/^0+/, '') === cleanZero) return true;
-          if (caseLower && caseLower.replace(/^0+/, '') === cleanZero) return true;
-          if (vSkuLower && vSkuLower.replace(/^0+/, '') === cleanZero) return true;
-        }
-        if (
-          item.alternateBarcodes &&
-          item.alternateBarcodes.some((alt) => {
-            const altLower = alt.trim().toLowerCase();
-            return (
-              altLower === cleanLower ||
-              (cleanZero.length >= 4 && altLower.replace(/^0+/, '') === cleanZero)
-            );
-          })
-        ) {
-          return true;
-        }
-        return false;
-      });
-
+      const sessionMatch = findItemByBarcodeWithCheckDigit(session.items, clean);
       if (sessionMatch) return sessionMatch;
       return lookupLocalProductByBarcode(clean);
     },
@@ -415,7 +382,7 @@ export function LotTrackerScreen({
           (item.alternateBarcodes &&
             item.alternateBarcodes.some((b) => matchesSearch(b, q)))
       )
-      .slice(0, 6);
+      .slice(0, 25);
   }, [productQuery, session.items]);
 
   // Live product search suggestions for Rotation Check screen
@@ -432,7 +399,7 @@ export function LotTrackerScreen({
           (item.alternateBarcodes &&
             item.alternateBarcodes.some((b) => matchesSearch(b, q)))
       )
-      .slice(0, 6);
+      .slice(0, 25);
   }, [rotationProductQuery, session.items]);
 
   // Handle location scan on New Lot screen
@@ -2378,7 +2345,7 @@ export function LotTrackerScreen({
                   </div>
 
                   {!selectedProduct && matchingProducts.length > 0 && (
-                    <div className="mt-1 rounded-xl bg-slate-900 border border-slate-700 divide-y divide-slate-800 max-h-48 overflow-y-auto shadow-xl z-30">
+                    <div className="mt-1 rounded-xl bg-slate-900 border border-slate-700 divide-y divide-slate-800 max-h-72 sm:max-h-80 overflow-y-auto shadow-xl z-30">
                       {matchingProducts.map((item) => (
                         <button
                           key={item.id}
@@ -3066,7 +3033,7 @@ export function LotTrackerScreen({
                 </div>
 
                 {!rotationSelectedProduct && matchingRotationProducts.length > 0 && (
-                  <div className="rounded-xl bg-slate-900 border border-slate-700 divide-y divide-slate-800 max-h-44 overflow-y-auto shadow-xl">
+                  <div className="rounded-xl bg-slate-900 border border-slate-700 divide-y divide-slate-800 max-h-72 sm:max-h-80 overflow-y-auto shadow-xl">
                     {matchingRotationProducts.map((item) => (
                       <button
                         key={item.id}

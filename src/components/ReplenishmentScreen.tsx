@@ -24,6 +24,8 @@ import {
   Pencil,
   X,
   List,
+  ChevronDown,
+  RefreshCw,
 } from 'lucide-react';
 import { ScannerKeyboardButton, useBluetoothKeyboard } from './BluetoothSoftKeyboard';
 import { jsPDF } from 'jspdf';
@@ -35,6 +37,7 @@ import { CaseRepackPanel } from './CaseRepackPanel';
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
 import { soundFx } from '../utils/audio';
 import { toTitleCase, normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
+import { findItemByBarcodeWithCheckDigit } from '../utils/barcodeMatch';
 import {
   getEffectiveCompanyName,
   getCompanyAddress,
@@ -43,9 +46,11 @@ import {
 import { resolveVendorDisplayName } from '../utils/categories';
 import {
   getMicroBizSalesSync,
+  ensureMicroBizSalesHydrated,
   onMicroBizSalesChanged,
   computeProductSalesMetricsMap,
   normalizeSkuKey,
+  buildPosBarcodeMatcher,
 } from '../services/localProductDb';
 import {
   computeAbcClassificationMap,
@@ -54,22 +59,19 @@ import {
   getAbcRankWeight,
 } from '../utils/abcClassification';
 import { isSalesFloorLocation } from '../utils/locations';
+import {
+  ShelfReplenishmentItem,
+  SalesPullTimeframe,
+  SHELF_SALES_CONFIG_UPDATED_EVENT,
+  loadShelfPullList,
+  saveShelfPullList,
+  loadShelfSalesSyncState,
+  setAutoAddSoldItemsToShelfEnabled,
+  evaluateSoldItemsForShelf,
+  enqueueSoldItemsToShelfReplenishment,
+} from '../utils/shelfReplenishment';
 
-export interface ShelfReplenishmentItem {
-  id: string;
-  itemId?: string;
-  sku: string;
-  name: string;
-  size?: string;
-  category?: string;
-  location?: string;
-  expectedQty: number;
-  floorShelfCapacity?: number;
-  backroomCapacity?: number;
-  pullQty: number;
-  isPulled: boolean;
-  updatedAt: string;
-}
+export type { ShelfReplenishmentItem };
 
 export interface OrderScanItem {
   id: string;
@@ -88,29 +90,7 @@ export interface OrderScanItem {
   updatedAt: string;
 }
 
-const SHELF_PULL_STORAGE_KEY = 'scancount_shelf_replenishment_v1';
 const ORDER_SCAN_STORAGE_KEY = 'scancount_products_to_order_v1';
-
-function loadShelfPullList(): ShelfReplenishmentItem[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem(SHELF_PULL_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveShelfPullList(items: ShelfReplenishmentItem[]): void {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(SHELF_PULL_STORAGE_KEY, JSON.stringify(items));
-  } catch (err) {
-    console.error('Failed to save shelf replenishment list:', err);
-  }
-}
 
 function loadOrderScanList(): OrderScanItem[] {
   if (typeof window === 'undefined') return [];
@@ -190,6 +170,8 @@ export function ReplenishmentScreen({
     setActiveView(initialView);
   }, [initialView]);
 
+  const skipNextShelfSaveRef = useRef<boolean>(false);
+
   // Persistent lists
   const [shelfItems, setShelfItems] = useState<ShelfReplenishmentItem[]>(() =>
     loadShelfPullList()
@@ -197,19 +179,37 @@ export function ReplenishmentScreen({
   const [orderItems, setOrderItems] = useState<OrderScanItem[]>(() =>
     loadOrderScanList()
   );
+  const [autoAddSoldToShelf, setAutoAddSoldToShelf] = useState<boolean>(
+    () => loadShelfSalesSyncState().autoAddEnabled
+  );
+  const [lastSalesPullAt, setLastSalesPullAt] = useState<string | null>(
+    () => loadShelfSalesSyncState().lastRunAt
+  );
+  const [showSalesPullPanel, setShowSalesPullPanel] = useState<boolean>(false);
+  const [salesPullTimeframe, setSalesPullTimeframe] =
+    useState<SalesPullTimeframe>('since_last');
+  const [includeAlreadySyncedSales, setIncludeAlreadySyncedSales] = useState<boolean>(false);
 
   useEffect(() => {
     const syncOrderQueue = () => {
       setOrderItems(loadOrderScanList());
     };
     const syncShelfQueue = () => {
+      skipNextShelfSaveRef.current = true;
       setShelfItems(loadShelfPullList());
+    };
+    const syncSalesConfig = () => {
+      const cfg = loadShelfSalesSyncState();
+      setAutoAddSoldToShelf(cfg.autoAddEnabled);
+      setLastSalesPullAt(cfg.lastRunAt);
     };
     window.addEventListener('scancount_order_queue_updated', syncOrderQueue);
     window.addEventListener('scancount_shelf_pull_updated', syncShelfQueue);
+    window.addEventListener(SHELF_SALES_CONFIG_UPDATED_EVENT, syncSalesConfig);
     return () => {
       window.removeEventListener('scancount_order_queue_updated', syncOrderQueue);
       window.removeEventListener('scancount_shelf_pull_updated', syncShelfQueue);
+      window.removeEventListener(SHELF_SALES_CONFIG_UPDATED_EVENT, syncSalesConfig);
     };
   }, []);
 
@@ -315,10 +315,115 @@ export function ReplenishmentScreen({
 
   useEffect(() => {
     setSalesRecords(getMicroBizSalesSync());
-    return onMicroBizSalesChanged(() => {
+    let active = true;
+    void ensureMicroBizSalesHydrated().then((hydrated) => {
+      if (active) setSalesRecords(hydrated);
+    });
+    const unsub = onMicroBizSalesChanged(() => {
       setSalesRecords(getMicroBizSalesSync());
     });
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
+
+  const posBarcodeMatcher = useMemo(
+    () => buildPosBarcodeMatcher(session.items),
+    [session.items]
+  );
+
+  const salesPullPreview = useMemo(() => {
+    if (activeView !== 'shelf' && activeView !== 'hub') {
+      return null;
+    }
+    return evaluateSoldItemsForShelf(salesRecords, session.items, {
+      mode: 'manual',
+      timeframe: salesPullTimeframe,
+      includeAlreadyProcessed: includeAlreadySyncedSales,
+      currentShelfList: shelfItems,
+      resolveCatalogItem: (rec) =>
+        posBarcodeMatcher(rec.sku, rec.itemName).item ||
+        (rec.vendorSku ? posBarcodeMatcher(rec.vendorSku, rec.itemName).item : undefined),
+    });
+  }, [
+    activeView,
+    salesRecords,
+    session.items,
+    salesPullTimeframe,
+    includeAlreadySyncedSales,
+    shelfItems,
+    posBarcodeMatcher,
+    lastSalesPullAt,
+  ]);
+
+  const pendingRecentSalesCount = useMemo(() => {
+    if (activeView !== 'shelf' && activeView !== 'hub') return 0;
+    return evaluateSoldItemsForShelf(salesRecords, session.items, {
+      mode: 'manual',
+      timeframe: 'since_last',
+      includeAlreadyProcessed: false,
+      currentShelfList: shelfItems,
+      resolveCatalogItem: (rec) =>
+        posBarcodeMatcher(rec.sku, rec.itemName).item ||
+        (rec.vendorSku ? posBarcodeMatcher(rec.vendorSku, rec.itemName).item : undefined),
+    }).summary.totalSkusAffected;
+  }, [activeView, salesRecords, session.items, shelfItems, posBarcodeMatcher, lastSalesPullAt]);
+
+  const handleToggleAutoAddSoldToShelf = () => {
+    const next = !autoAddSoldToShelf;
+    soundFx.playKeyClick();
+    setAutoAddSoldToShelf(next);
+    setAutoAddSoldItemsToShelfEnabled(next);
+    showFeedback(
+      next
+        ? 'Auto-Add ON: Newly synced POS & CSV sales with stock on hand will be added to Shelf Replenishment.'
+        : 'Auto-Add OFF: Use "Pull Sold Items" whenever you want to add sold items manually.',
+      'info'
+    );
+  };
+
+  const handlePullSoldItemsToShelf = () => {
+    const res = enqueueSoldItemsToShelfReplenishment(salesRecords, session.items, {
+      mode: 'manual',
+      timeframe: salesPullTimeframe,
+      includeAlreadyProcessed: includeAlreadySyncedSales,
+      resolveCatalogItem: (rec) =>
+        posBarcodeMatcher(rec.sku, rec.itemName).item ||
+        (rec.vendorSku ? posBarcodeMatcher(rec.vendorSku, rec.itemName).item : undefined),
+    });
+
+    if (res.totalSkusAffected > 0) {
+      soundFx.playCountConfirmed();
+      const skippedNote =
+        res.skippedOutOfStock > 0
+          ? ` (${res.skippedOutOfStock} out-of-stock skipped)`
+          : '';
+      showFeedback(
+        `Added ${res.totalUnitsAdded} sold unit${res.totalUnitsAdded === 1 ? '' : 's'} across ${res.totalSkusAffected} SKU${res.totalSkusAffected === 1 ? '' : 's'} to Shelf Replenishment${skippedNote}.`,
+        'success'
+      );
+      setShowSalesPullPanel(false);
+    } else {
+      soundFx.playKeyClick();
+      if (res.skippedOutOfStock > 0) {
+        showFeedback(
+          `No items added — ${res.skippedOutOfStock} sold SKU${res.skippedOutOfStock === 1 ? '' : 's'} currently have 0 stock on hand.`,
+          'info'
+        );
+      } else if (res.skippedAlreadyProcessed > 0) {
+        showFeedback(
+          'All POS sales in this timeframe were already added. Enable "Include already-synced sales" to pull them again.',
+          'info'
+        );
+      } else {
+        showFeedback(
+          'No qualifying POS or CSV sales found for the selected timeframe.',
+          'info'
+        );
+      }
+    }
+  };
 
   const salesMetricsBySku = useMemo(
     () =>
@@ -432,8 +537,12 @@ export function ReplenishmentScreen({
     }
   }, [activeView, orderSubMode]);
 
-  // Save lists to localStorage whenever they change
+  // Save lists to localStorage whenever they change (skip echo on external queue sync events)
   useEffect(() => {
+    if (skipNextShelfSaveRef.current) {
+      skipNextShelfSaveRef.current = false;
+      return;
+    }
     saveShelfPullList(shelfItems);
   }, [shelfItems]);
 
@@ -496,40 +605,9 @@ export function ReplenishmentScreen({
     }, 3500);
   };
 
-  // Match barcode or SKU against session catalog
+  // Match barcode or SKU against session catalog (exact first, then GS1 Mod-10 check-digit match)
   const findCatalogItem = (rawCode: string): InventoryItem | null => {
-    const clean = rawCode.trim();
-    if (!clean) return null;
-    const lower = clean.toLowerCase();
-    const zeroStripped = lower.replace(/^0+/, '');
-
-    for (const item of session.items) {
-      const iSku = item.sku.trim().toLowerCase();
-      const iVSku = (item.vendorSku || '').trim().toLowerCase();
-      const iCase = (item.caseBarcode || '').trim().toLowerCase();
-      if (iSku === lower || (iVSku && iVSku === lower) || (iCase && iCase === lower)) {
-        return item;
-      }
-      if (
-        zeroStripped.length > 0 &&
-        (iSku.replace(/^0+/, '') === zeroStripped ||
-          (iCase && iCase.replace(/^0+/, '') === zeroStripped))
-      ) {
-        return item;
-      }
-      if (item.alternateBarcodes && item.alternateBarcodes.length > 0) {
-        for (const alt of item.alternateBarcodes) {
-          const altLower = alt.trim().toLowerCase();
-          if (
-            altLower === lower ||
-            (zeroStripped.length > 0 && altLower.replace(/^0+/, '') === zeroStripped)
-          ) {
-            return item;
-          }
-        }
-      }
-    }
-    return null;
+    return findItemByBarcodeWithCheckDigit(session.items, rawCode) ?? null;
   };
 
   // Live catalog search suggestions when user types in the scanner bar
@@ -551,7 +629,7 @@ export function ReplenishmentScreen({
         }
         return false;
       })
-      .slice(0, 6);
+      .slice(0, 25);
   }, [scanInput, session.items]);
 
   // Calculate recommended shelf pull quantity from Floor Shelf Capacity
@@ -1553,7 +1631,7 @@ export function ReplenishmentScreen({
 
           {/* Live Search Suggestions Dropdown */}
           {searchSuggestions.length > 0 && !unknownBarcode && (
-            <div className="max-w-md mx-auto mt-1.5 rounded-xl bg-slate-950 border border-slate-700 divide-y divide-slate-800/80 overflow-hidden shadow-2xl max-h-48 overflow-y-auto">
+            <div className="max-w-md mx-auto mt-1.5 rounded-xl bg-slate-950 border border-slate-700 divide-y divide-slate-800/80 overflow-hidden shadow-2xl max-h-72 sm:max-h-80 overflow-y-auto">
               {searchSuggestions.map((item) => {
                 const queued = shelfItems.find(
                   (entry) =>
@@ -1866,7 +1944,7 @@ export function ReplenishmentScreen({
 
             {/* Live Matching Suggestions while typing */}
             {scanInput.trim().length > 0 && searchSuggestions.length > 0 && (
-              <div className="absolute left-0 right-0 top-full mt-1 z-40 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl overflow-hidden divide-y divide-slate-800/80 max-h-52 overflow-y-auto">
+              <div className="absolute left-0 right-0 top-full mt-1 z-40 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl overflow-hidden divide-y divide-slate-800/80 max-h-72 sm:max-h-80 overflow-y-auto">
                 {searchSuggestions.map((item) => {
                   const sm = salesMetricsBySku.get(normalizeSkuKey(item.sku));
                   const existingOrder = orderItems.find(
@@ -2358,7 +2436,7 @@ export function ReplenishmentScreen({
 
                 {/* Live Search Suggestions Dropdown */}
                 {searchSuggestions.length > 0 && (
-                  <div className="mt-2 rounded-2xl bg-slate-950 border border-slate-700 divide-y divide-slate-800/80 overflow-hidden shadow-xl">
+                  <div className="mt-2 rounded-2xl bg-slate-950 border border-slate-700 divide-y divide-slate-800/80 overflow-hidden shadow-xl max-h-72 sm:max-h-80 overflow-y-auto">
                     {searchSuggestions.map((item) => (
                       <button
                         key={item.id}
@@ -2572,6 +2650,172 @@ export function ReplenishmentScreen({
 
             {/* Backroom Pull List Table / Checklist */}
             <section className="p-4 sm:p-5 rounded-3xl bg-slate-900 border border-slate-800 space-y-4">
+              {/* POS Sales Auto-Sync & Manual Pull Controls */}
+              <div className="p-3 sm:p-3.5 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={handleToggleAutoAddSoldToShelf}
+                      aria-pressed={autoAddSoldToShelf}
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
+                        autoAddSoldToShelf
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25'
+                          : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                      }`}
+                      title="Automatically add newly synced POS and CSV sold items with stock > 0"
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          autoAddSoldToShelf ? 'bg-emerald-400' : 'bg-slate-600'
+                        }`}
+                      />
+                      <span>Auto-Add Sold: {autoAddSoldToShelf ? 'ON' : 'OFF'}</span>
+                    </button>
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-mono text-slate-400 truncate">
+                        POS &amp; CSV sales • Stock &gt; 0
+                        {lastSalesPullAt && (
+                          <span>
+                            {' '}
+                            • Last:{' '}
+                            {new Date(lastSalesPullAt).toLocaleTimeString([], {
+                              hour: 'numeric',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFx.playKeyClick();
+                      setShowSalesPullPanel((prev) => !prev);
+                    }}
+                    className={`min-h-[38px] px-3.5 py-2 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
+                      showSalesPullPanel
+                        ? 'bg-sky-400 text-slate-950 border-sky-300'
+                        : 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-300'
+                    }`}
+                  >
+                    <TrendingUp className="w-3.5 h-3.5" />
+                    <span>Pull Sold Items</span>
+                    {pendingRecentSalesCount > 0 && !showSalesPullPanel && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-emerald-400 text-slate-950 font-mono text-[10px] font-black leading-none">
+                        {pendingRecentSalesCount}
+                      </span>
+                    )}
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform ${
+                        showSalesPullPanel ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {showSalesPullPanel && (
+                  <div className="pt-3 border-t border-slate-800 space-y-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { id: 'since_last', label: 'Since Last Pull' },
+                          { id: 'today', label: 'Today' },
+                          { id: 'last_2_days', label: 'Last 2 Days' },
+                          { id: 'last_7_days', label: 'Last 7 Days' },
+                        ] as { id: SalesPullTimeframe; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            soundFx.playKeyClick();
+                            setSalesPullTimeframe(opt.id);
+                          }}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                            salesPullTimeframe === opt.id
+                              ? 'bg-sky-400 text-slate-950'
+                              : 'bg-slate-900 text-slate-300 hover:text-white border border-slate-800'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={includeAlreadySyncedSales}
+                        onChange={(e) => setIncludeAlreadySyncedSales(e.target.checked)}
+                        className="w-4 h-4 rounded border-slate-600 bg-slate-900 accent-sky-400 cursor-pointer"
+                      />
+                      <span>Include sales already pulled earlier (use after clearing list)</span>
+                    </label>
+
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-xl bg-slate-900 border border-slate-800">
+                      <div className="space-y-0.5 min-w-0">
+                        {salesPullPreview && salesPullPreview.summary.totalSkusAffected > 0 ? (
+                          <>
+                            <p className="text-xs font-extrabold text-white">
+                              Ready to add{' '}
+                              <span className="text-emerald-400 font-mono">
+                                {salesPullPreview.summary.totalSkusAffected} SKU
+                                {salesPullPreview.summary.totalSkusAffected === 1 ? '' : 's'}
+                              </span>{' '}
+                              (
+                              <span className="text-sky-300 font-mono">
+                                +{salesPullPreview.summary.totalUnitsAdded} unit
+                                {salesPullPreview.summary.totalUnitsAdded === 1 ? '' : 's'}
+                              </span>
+                              )
+                            </p>
+                            <p className="text-[11px] font-mono text-slate-400">
+                              {salesPullPreview.summary.addedSkus > 0 &&
+                                `${salesPullPreview.summary.addedSkus} new`}
+                              {salesPullPreview.summary.updatedSkus > 0 &&
+                                `${salesPullPreview.summary.addedSkus > 0 ? ' · ' : ''}${salesPullPreview.summary.updatedSkus} incremented`}
+                              {salesPullPreview.summary.reopenedSkus > 0 &&
+                                `${salesPullPreview.summary.addedSkus > 0 || salesPullPreview.summary.updatedSkus > 0 ? ' · ' : ''}${salesPullPreview.summary.reopenedSkus} reopened`}
+                              {salesPullPreview.summary.skippedOutOfStock > 0 &&
+                                ` · ${salesPullPreview.summary.skippedOutOfStock} out-of-stock skipped`}
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            <p className="text-xs font-bold text-slate-300">
+                              No new eligible POS sales in this timeframe
+                            </p>
+                            <p className="text-[11px] font-mono text-slate-400">
+                              {salesPullPreview && salesPullPreview.summary.skippedOutOfStock > 0
+                                ? `${salesPullPreview.summary.skippedOutOfStock} sold SKU(s) have 0 stock on hand.`
+                                : salesPullPreview &&
+                                  salesPullPreview.summary.skippedAlreadyProcessed > 0
+                                ? `${salesPullPreview.summary.skippedAlreadyProcessed} sale record(s) already applied to pull list.`
+                                : 'Sync MicroBiz POS DBF or upload a POS Sales CSV to pull sold items.'}
+                            </p>
+                          </>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handlePullSoldItemsToShelf}
+                        disabled={
+                          !salesPullPreview || salesPullPreview.summary.totalSkusAffected === 0
+                        }
+                        className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Add to Pull List</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h3 className="text-base font-extrabold text-white">
@@ -2761,12 +3005,26 @@ export function ReplenishmentScreen({
                         </button>
 
                         <div className="min-w-0">
-                          <div
-                            className={`text-sm font-extrabold truncate ${
-                              item.isPulled ? 'line-through text-slate-400' : 'text-white'
-                            }`}
-                          >
-                            {item.name}
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div
+                              className={`text-sm font-extrabold truncate ${
+                                item.isPulled ? 'line-through text-slate-400' : 'text-white'
+                              }`}
+                            >
+                              {item.name}
+                            </div>
+                            {item.addedFromSales && (
+                              <span
+                                className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-mono font-bold shrink-0"
+                                title={
+                                  item.lastSalesAddedAt
+                                    ? `Added from POS sales at ${new Date(item.lastSalesAddedAt).toLocaleString()}`
+                                    : 'Added from POS sales'
+                                }
+                              >
+                                From Sales
+                              </span>
+                            )}
                           </div>
                           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono text-slate-300">
                             <span className="text-sky-300">{item.sku}</span>

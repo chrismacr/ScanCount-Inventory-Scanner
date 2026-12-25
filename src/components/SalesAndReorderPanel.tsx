@@ -639,8 +639,12 @@ export function SalesAndReorderPanel({
         res.dateRangeStart && res.dateRangeEnd
           ? ` · Dates ${res.dateRangeStart} → ${res.dateRangeEnd}`
           : '';
+      const shelfSuffix =
+        res.shelfReplenishment && res.shelfReplenishment.totalSkusAffected > 0
+          ? ` · Added ${res.shelfReplenishment.totalSkusAffected} SKU${res.shelfReplenishment.totalSkusAffected === 1 ? '' : 's'} (+${res.shelfReplenishment.totalUnitsAdded} u) to Shelf Replenishment`
+          : '';
       setStatusBanner({
-        message: `Synced ${res.addedCount} new sales (${res.totalUnitsAdded} units · $${res.totalRevenueAdded.toFixed(2)}${rangeSuffix} · ${res.totalSalesCount.toLocaleString()} stored) from ${file.name}.`,
+        message: `Synced ${res.addedCount} new sales (${res.totalUnitsAdded} units · $${res.totalRevenueAdded.toFixed(2)}${rangeSuffix} · ${res.totalSalesCount.toLocaleString()} stored) from ${file.name}${shelfSuffix}.`,
         type: 'success',
       });
     } catch (err) {
@@ -694,8 +698,12 @@ export function SalesAndReorderPanel({
       const storedSuffix = res.result?.totalSalesCount
         ? ` · ${res.result.totalSalesCount.toLocaleString()} stored`
         : '';
+      const shelfSuffix =
+        res.result?.shelfReplenishment && res.result.shelfReplenishment.totalSkusAffected > 0
+          ? ` · Added ${res.result.shelfReplenishment.totalSkusAffected} SKU${res.result.shelfReplenishment.totalSkusAffected === 1 ? '' : 's'} (+${res.result.shelfReplenishment.totalUnitsAdded} u) to Shelf Replenishment`
+          : '';
       setStatusBanner({
-        message: `Synced ${res.fileName}: ${res.result?.addedCount ?? 0} new sales (${res.result?.totalUnitsAdded ?? 0} units · $${(res.result?.totalRevenueAdded ?? 0).toFixed(2)}${rangeSuffix}${storedSuffix}).`,
+        message: `Synced ${res.fileName}: ${res.result?.addedCount ?? 0} new sales (${res.result?.totalUnitsAdded ?? 0} units · $${(res.result?.totalRevenueAdded ?? 0).toFixed(2)}${rangeSuffix}${storedSuffix}${shelfSuffix}).`,
         type: 'success',
       });
     } catch (err) {

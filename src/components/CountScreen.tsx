@@ -36,6 +36,10 @@ import { soundFx } from '../utils/audio';
 import { toTitleCase, normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
 import { lookupLocalProductByBarcode, isCaseBarcodeMatch } from '../services/localProductDb';
 import {
+  getCheckDigitVariantKeys,
+  barcodesMatchWithCheckDigit,
+} from '../utils/barcodeMatch';
+import {
   DEFAULT_LOGO_URL,
   getCounterName,
   saveCounterName,
@@ -386,6 +390,7 @@ export function CountScreen({
     itemCount: number;
     version: number;
     byCode: Map<string, number>;
+    byCheckDigit: Map<string, number>;
     byId: Map<string, number>;
   } | null>(null);
 
@@ -401,8 +406,18 @@ export function CountScreen({
     }
 
     const byCode = new Map<string, number>();
+    const byCheckDigit = new Map<string, number>();
     const byId = new Map<string, number>();
     const items = session.items;
+
+    const indexCheckVariants = (raw: string, idx: number) => {
+      const variants = getCheckDigitVariantKeys(raw);
+      for (let v = 0; v < variants.length; v++) {
+        if (!byCheckDigit.has(variants[v])) {
+          byCheckDigit.set(variants[v], idx);
+        }
+      }
+    };
 
     for (let idx = 0; idx < items.length; idx++) {
       const item = items[idx];
@@ -417,6 +432,7 @@ export function CountScreen({
       if (skuZero && !byCode.has(skuZero)) {
         byCode.set(skuZero, idx);
       }
+      indexCheckVariants(item.sku, idx);
 
       if (item.caseBarcode) {
         const caseLower = item.caseBarcode.trim().toLowerCase();
@@ -427,6 +443,7 @@ export function CountScreen({
         if (caseZero && !byCode.has(caseZero)) {
           byCode.set(caseZero, idx);
         }
+        indexCheckVariants(item.caseBarcode, idx);
       }
 
       if (item.vendorSku) {
@@ -434,6 +451,7 @@ export function CountScreen({
         if (vSkuLower && !byCode.has(vSkuLower)) {
           byCode.set(vSkuLower, idx);
         }
+        indexCheckVariants(item.vendorSku, idx);
       }
 
       if (item.alternateBarcodes && item.alternateBarcodes.length > 0) {
@@ -446,6 +464,7 @@ export function CountScreen({
           if (altZero && !byCode.has(altZero)) {
             byCode.set(altZero, idx);
           }
+          indexCheckVariants(item.alternateBarcodes[a], idx);
         }
       }
 
@@ -460,6 +479,7 @@ export function CountScreen({
       itemCount: items.length,
       version: barcodeIndexVersion,
       byCode,
+      byCheckDigit,
       byId,
     };
     barcodeIndexRef.current = built;
@@ -659,12 +679,14 @@ export function CountScreen({
     return () => window.clearTimeout(timer);
   }, [scanInput]);
 
-  // Live matching items while typing in the barcode/search field (early-exit at 6 items)
+  // Live matching items while typing in the barcode/search field (early-exit at 25 items)
   const searchSuggestions = React.useMemo(() => {
     if (!debouncedScanQuery) return [];
+    const rawTrimmed = scanInput.trim();
+    const isNumericBarcodeQuery = /^\d{7,14}$/.test(rawTrimmed);
     const results: InventoryItem[] = [];
     const items = session.items;
-    for (let i = 0; i < items.length && results.length < 6; i++) {
+    for (let i = 0; i < items.length && results.length < 25; i++) {
       const item = items[i];
       if (
         matchesSearch(item.sku, debouncedScanQuery) ||
@@ -672,13 +694,18 @@ export function CountScreen({
         matchesSearch(item.vendorSku, debouncedScanQuery) ||
         (item.alternateBarcodes &&
           item.alternateBarcodes.some((b) => matchesSearch(b, debouncedScanQuery))) ||
-        matchesSearch(item.name, debouncedScanQuery)
+        matchesSearch(item.name, debouncedScanQuery) ||
+        (isNumericBarcodeQuery &&
+          (barcodesMatchWithCheckDigit(item.sku, rawTrimmed) ||
+            (item.caseBarcode && barcodesMatchWithCheckDigit(item.caseBarcode, rawTrimmed)) ||
+            (item.alternateBarcodes &&
+              item.alternateBarcodes.some((b) => barcodesMatchWithCheckDigit(b, rawTrimmed)))))
       ) {
         results.push(item);
       }
     }
     return results;
-  }, [debouncedScanQuery, session.items]);
+  }, [debouncedScanQuery, scanInput, session.items]);
 
   /**
    * Safeguard: Never write scans or counts onto an already-finalized Past Count.
@@ -845,10 +872,27 @@ export function CountScreen({
       return;
     }
 
-    // 2. Instant O(1) indexed barcode lookup
+    // 2. Instant O(1) indexed barcode lookup (exact first, then GS1 Mod-10 check-digit fallback)
     const index = getSessionBarcodeIndex();
-    const matchedIdx =
+    let matchedIdx =
       index.byCode.get(cleanLower) ?? (cleanZero ? index.byCode.get(cleanZero) : undefined);
+
+    if (matchedIdx === undefined) {
+      matchedIdx =
+        index.byCheckDigit.get(cleanLower) ??
+        (cleanZero ? index.byCheckDigit.get(cleanZero) : undefined);
+      if (matchedIdx === undefined) {
+        const checkVariants = getCheckDigitVariantKeys(clean);
+        for (let v = 0; v < checkVariants.length; v++) {
+          const hit = index.byCode.get(checkVariants[v]);
+          if (hit !== undefined) {
+            matchedIdx = hit;
+            break;
+          }
+        }
+      }
+    }
+
     const match =
       (matchedIdx !== undefined ? session.items[matchedIdx] : undefined) ||
       (searchSuggestions.length === 1 ? searchSuggestions[0] : undefined);
@@ -2793,7 +2837,7 @@ export function CountScreen({
 
           {/* Live Matching Suggestions while typing with virtual keyboard */}
           {scanInput.trim().length > 0 && searchSuggestions.length > 0 && (
-            <div className="absolute left-0 right-0 top-full mt-1 z-40 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl overflow-hidden divide-y divide-slate-800/80 max-h-48 overflow-y-auto">
+            <div className="absolute left-0 right-0 top-full mt-1 z-40 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl overflow-hidden divide-y divide-slate-800/80 max-h-72 sm:max-h-80 overflow-y-auto">
               {searchSuggestions.map((item) => (
                 <button
                   key={item.id}

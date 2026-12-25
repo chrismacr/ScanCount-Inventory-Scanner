@@ -234,7 +234,7 @@ export function CaseRepackPanel({
           matchesSearch(item.caseBarcode, q)
         );
       })
-      .slice(0, 6);
+      .slice(0, 25);
   }, [sourceSearch, items, selectedTargetId]);
 
   // Search suggestions for Target 6-Pack / 8-Pack SKU
@@ -250,7 +250,7 @@ export function CaseRepackPanel({
           matchesSearch(item.vendorSku, q)
         );
       })
-      .slice(0, 6);
+      .slice(0, 25);
   }, [targetSearch, items, selectedSourceId]);
 
   // Live conversion preview math
@@ -649,7 +649,7 @@ export function CaseRepackPanel({
               </div>
 
               {sourceSuggestions.length > 0 && (
-                <div className="rounded-2xl bg-slate-950 border border-slate-700 divide-y divide-slate-800 max-h-48 overflow-y-auto shadow-xl">
+                <div className="rounded-2xl bg-slate-950 border border-slate-700 divide-y divide-slate-800 max-h-72 sm:max-h-80 overflow-y-auto shadow-xl">
                   {sourceSuggestions.map((item) => (
                     <button
                       key={item.id}
@@ -903,7 +903,7 @@ export function CaseRepackPanel({
                   </div>
 
                   {targetSuggestions.length > 0 && (
-                    <div className="rounded-2xl bg-slate-950 border border-slate-700 divide-y divide-slate-800 max-h-48 overflow-y-auto shadow-xl">
+                    <div className="rounded-2xl bg-slate-950 border border-slate-700 divide-y divide-slate-800 max-h-72 sm:max-h-80 overflow-y-auto shadow-xl">
                       {targetSuggestions.map((item) => (
                         <button
                           key={item.id}

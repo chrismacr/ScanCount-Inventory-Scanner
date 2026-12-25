@@ -436,7 +436,7 @@ export function InternalPoUploadModal({
   // Search suggestions for linking an unmatched row to a catalog product
   const linkCatalogSuggestions = useMemo(() => {
     const q = normalizeSearchQuery(linkSearchQuery);
-    if (!q) return session.items.slice(0, 12);
+    if (!q) return session.items.slice(0, 25);
     return session.items
       .filter(
         (item) =>
@@ -445,7 +445,7 @@ export function InternalPoUploadModal({
           matchesSearch(item.vendorSku, q) ||
           matchesSearch(item.category, q)
       )
-      .slice(0, 15);
+      .slice(0, 30);
   }, [session.items, linkSearchQuery]);
 
   // Search suggestions for the bottom Quick-Add bar
@@ -459,7 +459,7 @@ export function InternalPoUploadModal({
           matchesSearch(item.sku, q) ||
           matchesSearch(item.vendorSku, q)
       )
-      .slice(0, 8);
+      .slice(0, 25);
   }, [session.items, quickAddQuery]);
 
   const handleAddCatalogItemToPo = (item: InventoryItem) => {
@@ -1494,7 +1494,7 @@ export function InternalPoUploadModal({
                                         />
                                       </div>
 
-                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto">
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-64 overflow-y-auto">
                                         {linkCatalogSuggestions.map((catItem) => (
                                           <button
                                             key={catItem.id}
@@ -1602,7 +1602,7 @@ export function InternalPoUploadModal({
                   </div>
 
                   {quickAddSuggestions.length > 0 && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1 max-h-64 overflow-y-auto">
                       {quickAddSuggestions.map((item) => (
                         <button
                           key={item.id}

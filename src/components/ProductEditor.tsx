@@ -32,6 +32,7 @@ import { InventoryItem, InventorySession } from '../types/inventory';
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
 import { soundFx } from '../utils/audio';
 import { toTitleCase, normalizeSearchQuery, matchesSearch } from '../utils/textUtils';
+import { findItemByBarcodeWithCheckDigit } from '../utils/barcodeMatch';
 import {
   getCombinedCategories,
   saveCustomCategory,
@@ -307,13 +308,7 @@ export function ProductEditor({
       const clean = scannedCode.trim();
       if (!clean) return;
       soundFx.playScanSuccess();
-      const lower = clean.toLowerCase();
-      const existing = session.items.find(
-        (i) =>
-          i.sku.toLowerCase() === lower ||
-          (i.caseBarcode && i.caseBarcode.toLowerCase() === lower) ||
-          (i.vendorSku && i.vendorSku.toLowerCase() === lower)
-      );
+      const existing = findItemByBarcodeWithCheckDigit(session.items, clean);
       if (existing) {
         setIsCreatingNew(false);
         setSelectedItemId(existing.id);

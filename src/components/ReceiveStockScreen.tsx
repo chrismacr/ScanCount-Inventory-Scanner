@@ -52,6 +52,10 @@ import {
   notifyReceivingInvoicesChanged,
   isCaseBarcodeMatch,
 } from '../services/localProductDb';
+import {
+  findItemByBarcodeWithCheckDigit,
+  getCheckDigitVariantKeys,
+} from '../utils/barcodeMatch';
 
 const INVOICES_STORAGE_KEY = 'scancount_receiving_invoices_v1';
 
@@ -291,43 +295,9 @@ export function ReceiveStockScreen({
     });
   }, [invoiceLines]);
 
-  // Lookup helper in catalog (matches by Barcode/SKU, Case Barcode, Vendor SKU, or Alternate Barcodes)
+  // Lookup helper in catalog (matches by Barcode/SKU, Case Barcode, Vendor SKU, or Alternate Barcodes, with GS1 check-digit fallback)
   const findCatalogItem = (codeOrQuery: string): InventoryItem | undefined => {
-    const clean = codeOrQuery.trim().toLowerCase();
-    if (!clean) return undefined;
-    const cleanZero = clean.replace(/^0+/, '');
-    return session.items.find((item) => {
-      const skuLower = item.sku.trim().toLowerCase();
-      const caseBarcodeLower = (item.caseBarcode || '').trim().toLowerCase();
-      const vendorSkuLower = (item.vendorSku || '').trim().toLowerCase();
-      if (
-        skuLower === clean ||
-        (caseBarcodeLower && caseBarcodeLower === clean) ||
-        (vendorSkuLower && vendorSkuLower === clean)
-      ) {
-        return true;
-      }
-      if (cleanZero && skuLower.replace(/^0+/, '') === cleanZero) return true;
-      if (cleanZero && caseBarcodeLower && caseBarcodeLower.replace(/^0+/, '') === cleanZero) {
-        return true;
-      }
-      if (cleanZero && vendorSkuLower && vendorSkuLower.replace(/^0+/, '') === cleanZero) {
-        return true;
-      }
-      if (
-        item.alternateBarcodes &&
-        item.alternateBarcodes.some((alt) => {
-          const altLower = alt.trim().toLowerCase();
-          return (
-            altLower === clean ||
-            (cleanZero.length > 0 && altLower.replace(/^0+/, '') === cleanZero)
-          );
-        })
-      ) {
-        return true;
-      }
-      return false;
-    });
+    return findItemByBarcodeWithCheckDigit(session.items, codeOrQuery);
   };
 
   // Match catalog item using either primary Barcode/SKU, Case Barcode, or Vendor SKU
@@ -406,6 +376,12 @@ export function ReceiveStockScreen({
       candCodes.add(clean);
       const z = clean.replace(/^0+/, '');
       if (z.length > 0) candZeroCodes.add(z);
+      const checkVariants = getCheckDigitVariantKeys(clean);
+      for (let v = 0; v < checkVariants.length; v++) {
+        candCodes.add(checkVariants[v]);
+        const vz = checkVariants[v].replace(/^0+/, '');
+        if (vz.length > 0) candZeroCodes.add(vz);
+      }
     };
 
     addCode(candidate.sku, true);
@@ -874,7 +850,7 @@ export function ReceiveStockScreen({
           isOnInvoice: true,
           lineId: line.id,
         });
-        if (results.length >= 8) return results;
+        if (results.length >= 25) return results;
       }
     }
 
@@ -899,7 +875,7 @@ export function ReceiveStockScreen({
           expectedInvoiceQty: 0,
           isOnInvoice: false,
         });
-        if (results.length >= 8) break;
+        if (results.length >= 25) break;
       }
     }
 
@@ -977,7 +953,7 @@ export function ReceiveStockScreen({
             item.alternateBarcodes.some((b) => matchesSearch(b, q))) ||
           matchesSearch(item.vendor, q)
       )
-      .slice(0, 6);
+      .slice(0, 25);
   }, [scanSearchInput, session.items]);
 
   // Search suggestions in Enter Invoices view
@@ -995,7 +971,7 @@ export function ReceiveStockScreen({
             item.alternateBarcodes.some((b) => matchesSearch(b, q))) ||
           matchesSearch(item.vendor, q)
       )
-      .slice(0, 6);
+      .slice(0, 25);
   }, [lineSearchQuery, session.items]);
 
   const unplannedLinkCandidates = useMemo(() => {
@@ -2198,7 +2174,7 @@ export function ReceiveStockScreen({
                   className="w-full pl-10 pr-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
                 />
                 {invoiceCatalogMatches.length > 0 && (
-                  <div className="mt-1.5 bg-slate-950 border border-slate-700 rounded-2xl overflow-hidden divide-y divide-slate-800 shadow-2xl">
+                  <div className="mt-1.5 bg-slate-950 border border-slate-700 rounded-2xl overflow-hidden divide-y divide-slate-800 shadow-2xl max-h-72 sm:max-h-80 overflow-y-auto">
                     {invoiceCatalogMatches.map((item) => (
                       <button
                         key={item.id}
@@ -3058,7 +3034,7 @@ export function ReceiveStockScreen({
 
             {/* Live Matching Suggestions while typing */}
             {scannerSearchInput.trim().length > 0 && receiveScannerSuggestions.length > 0 && (
-              <div className="absolute left-0 right-0 top-full mt-1 z-40 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl overflow-hidden divide-y divide-slate-800/80 max-h-48 overflow-y-auto">
+              <div className="absolute left-0 right-0 top-full mt-1 z-40 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl overflow-hidden divide-y divide-slate-800/80 max-h-72 sm:max-h-80 overflow-y-auto">
                 {receiveScannerSuggestions.map((sug) => (
                   <button
                     key={sug.id}
@@ -3997,7 +3973,7 @@ export function ReceiveStockScreen({
 
                 {/* Autocomplete Catalog Matches */}
                 {receiveSearchMatches.length > 0 && (
-                  <div className="bg-slate-950 border border-slate-700 rounded-2xl overflow-hidden divide-y divide-slate-800 shadow-2xl">
+                  <div className="bg-slate-950 border border-slate-700 rounded-2xl overflow-hidden divide-y divide-slate-800 shadow-2xl max-h-72 sm:max-h-80 overflow-y-auto">
                     {receiveSearchMatches.map((item) => (
                       <button
                         key={item.id}

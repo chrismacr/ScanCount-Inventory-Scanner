@@ -10,6 +10,7 @@ import {
   InternalTransferPO,
   InternalTransferLineItem,
   ProductCostChangeRecord,
+  ShelfSalesReplenishmentSummary,
 } from '../types/inventory';
 import { applySalesToTrackedLotsFefo } from '../utils/lotDecoder';
 import {
@@ -18,6 +19,20 @@ import {
   valuesMatchVendorId,
 } from '../utils/categories';
 import { getSaleRecordEffectiveTimeBounds } from '../utils/dbfParser';
+import { enqueueSoldItemsToShelfReplenishment } from '../utils/shelfReplenishment';
+import { getCombinedLocations, loadLocations, saveLocations } from '../utils/locations';
+import {
+  LOCATIONS_UPDATED_EVENT,
+  RestoreProductLocationsResult,
+  applyProductLocationsRestore,
+  exportProductLocationsBackupJson,
+  mergeLocationRecords,
+  parseProductLocationsBackupJson,
+} from '../utils/locationsBackup';
+import {
+  barcodesMatchWithCheckDigit,
+  findItemByBarcodeWithCheckDigit,
+} from '../utils/barcodeMatch';
 
 const LOCAL_CATALOG_STORAGE_KEY = 'scancount_local_product_catalog_v1';
 const MICROBIZ_SALES_STORAGE_KEY = 'scancount_microbiz_sales_v1';
@@ -1162,60 +1177,26 @@ export async function clearAllProductsFromLocalDb(): Promise<{
 }
 
 /**
- * Returns true if the scanned barcode matches the item's outer Case Barcode (exact or leading-zero normalized).
+ * Returns true if the scanned barcode matches the item's outer Case Barcode
+ * (exact, leading-zero normalized, or GS1 Mod-10 check-digit equivalent).
  */
 export function isCaseBarcodeMatch(
   code: string,
   item?: { caseBarcode?: string } | null
 ): boolean {
   if (!item?.caseBarcode) return false;
-  const cleanCode = (code || '').trim().toLowerCase();
-  const cleanCase = item.caseBarcode.trim().toLowerCase();
-  if (!cleanCode || !cleanCase) return false;
-  if (cleanCode === cleanCase) return true;
-  const zCode = cleanCode.replace(/^0+/, '');
-  const zCase = cleanCase.replace(/^0+/, '');
-  if (zCode && zCase && zCode === zCase) return true;
-  return false;
+  return barcodesMatchWithCheckDigit(code, item.caseBarcode);
 }
 
 /**
- * Looks up a product in the Local Offline Product Database by Barcode, SKU, Case Barcode, Alternate Barcodes, or Vendor SKU.
+ * Looks up a product in the Local Offline Product Database by Barcode, SKU,
+ * Case Barcode, Alternate Barcodes, or Vendor SKU (exact first, then Mod-10 check-digit match).
  */
 export function lookupLocalProductByBarcode(code: string): InventoryItem | undefined {
-  const clean = (code || '').trim().toLowerCase();
+  const clean = (code || '').trim();
   if (!clean) return undefined;
-  const cleanZeroTrim = clean.replace(/^0+/, '');
-
   const catalog = getLocalProductsSync();
-  return catalog.find((item) => {
-    const skuLower = (item.sku || '').trim().toLowerCase();
-    const caseLower = (item.caseBarcode || '').trim().toLowerCase();
-    const vendorLower = (item.vendorSku || '').trim().toLowerCase();
-    if (
-      skuLower === clean ||
-      (caseLower && caseLower === clean) ||
-      (vendorLower && vendorLower === clean)
-    ) {
-      return true;
-    }
-    if (
-      cleanZeroTrim &&
-      (skuLower.replace(/^0+/, '') === cleanZeroTrim ||
-        (caseLower && caseLower.replace(/^0+/, '') === cleanZeroTrim))
-    ) {
-      return true;
-    }
-    if (item.alternateBarcodes && item.alternateBarcodes.length > 0) {
-      for (const alt of item.alternateBarcodes) {
-        const altLower = (alt || '').trim().toLowerCase();
-        if (!altLower) continue;
-        if (altLower === clean) return true;
-        if (cleanZeroTrim && altLower.replace(/^0+/, '') === cleanZeroTrim) return true;
-      }
-    }
-    return false;
-  });
+  return findItemByBarcodeWithCheckDigit(catalog, clean);
 }
 
 /**
@@ -1273,9 +1254,10 @@ export async function exportFullDatabaseBackup(): Promise<string> {
   const companyName = localStorage.getItem('scancount_company_name_v1') || null;
   const companyLogo = localStorage.getItem('scancount_company_logo_v1') || null;
   const salesRecords = getMicroBizSalesSync();
+  const savedLocations = getCombinedLocations(products);
 
   const backupData = {
-    version: '1.0',
+    version: '1.1',
     exportedAt: new Date().toISOString(),
     appName: companyName || 'ScanCount',
     companyName,
@@ -1283,12 +1265,141 @@ export async function exportFullDatabaseBackup(): Promise<string> {
     totalProducts: products.length,
     totalSessions: sessions.length,
     totalSalesRecords: salesRecords.length,
+    totalLocations: savedLocations.length,
     products,
     sessions,
     salesRecords,
+    savedLocations,
   };
 
   return JSON.stringify(backupData, null, 2);
+}
+
+/**
+ * Exports a lightweight, dedicated Product Locations backup JSON containing all
+ * saved Locations (hierarchy, scannable barcodes, Sales Floor flags) and all
+ * per-SKU product location assignments.
+ */
+export async function exportProductLocationsBackup(
+  overrideItems?: InventoryItem[]
+): Promise<string> {
+  const dbProducts = await loadLocalProductsFromDb();
+  const sourceItems =
+    overrideItems && overrideItems.length > 0
+      ? (() => {
+          // Merge overrideItems over dbProducts so unsaved session edits are always captured
+          const bySku = new Map<string, InventoryItem>();
+          for (const p of dbProducts) {
+            bySku.set(normalizeSkuKey(p.sku, p.id), p);
+          }
+          for (const p of overrideItems) {
+            bySku.set(normalizeSkuKey(p.sku, p.id), p);
+          }
+          return Array.from(bySku.values());
+        })()
+      : dbProducts;
+
+  return exportProductLocationsBackupJson(sourceItems);
+}
+
+/**
+ * Restores or merges a Product Locations backup JSON (or extracts locations from a
+ * full database backup JSON) onto both the local offline database and saved sessions,
+ * without overwriting product prices, costs, or stock quantities.
+ */
+export async function restoreProductLocationsBackup(
+  jsonString: string,
+  mode: 'merge' | 'replace' = 'merge',
+  fallbackItems?: InventoryItem[]
+): Promise<RestoreProductLocationsResult> {
+  const parsed = parseProductLocationsBackupJson(jsonString);
+  const existingCatalog = await loadLocalProductsFromDb();
+  const baseItems =
+    fallbackItems && fallbackItems.length > 0
+      ? (() => {
+          const bySku = new Map<string, InventoryItem>();
+          for (const p of existingCatalog) {
+            bySku.set(normalizeSkuKey(p.sku, p.id), p);
+          }
+          for (const p of fallbackItems) {
+            const key = normalizeSkuKey(p.sku, p.id);
+            if (!bySku.has(key)) {
+              bySku.set(key, p);
+            }
+          }
+          return Array.from(bySku.values());
+        })()
+      : existingCatalog;
+  const result = applyProductLocationsRestore(baseItems, parsed, mode);
+
+  if (result.updatedItems.length > 0) {
+    // Persist updated product locations into IndexedDB + localStorage mirror
+    setLocalProductsSync(result.updatedItems, true);
+    const db = await openIndexedDb();
+    if (db) {
+      await new Promise<void>((resolve) => {
+        try {
+          const tx = db.transaction(STORE_PRODUCTS, 'readwrite');
+          const store = tx.objectStore(STORE_PRODUCTS);
+          const nowIso = new Date().toISOString();
+          for (const item of result.updatedItems) {
+            const key = normalizeSkuKey(item.sku, item.id);
+            store.put({ ...item, skuKey: key, updatedAt: nowIso });
+          }
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        } catch {
+          resolve();
+        }
+      });
+    }
+  }
+
+  // Also propagate restored locations into stored sessions so active views stay in sync
+  try {
+    const idbData = await loadSessionsFromIndexedDb();
+    let sessions = idbData.sessions;
+    if (sessions.length === 0) {
+      const raw = localStorage.getItem('scancount_sessions_v1');
+      sessions = raw ? JSON.parse(raw) : [];
+    }
+    if (Array.isArray(sessions) && sessions.length > 0) {
+      const updatedBySku = new Map<string, InventoryItem>();
+      for (const item of result.updatedItems) {
+        updatedBySku.set(normalizeSkuKey(item.sku, item.id), item);
+      }
+      const nextSessions = sessions.map((s) => {
+        if (!Array.isArray(s.items) || s.items.length === 0) return s;
+        return {
+          ...s,
+          items: s.items.map((it) => {
+            const updated = updatedBySku.get(normalizeSkuKey(it.sku, it.id));
+            if (!updated) return it;
+            return {
+              ...it,
+              location: updated.location,
+              locationCounts: updated.locationCounts,
+              floorShelfCapacity: updated.floorShelfCapacity,
+              backroomCapacity: updated.backroomCapacity,
+            };
+          }),
+        };
+      });
+      await saveSessionsToIndexedDb(
+        nextSessions,
+        idbData.activeSessionId || nextSessions[0]?.id || ''
+      );
+      try {
+        localStorage.setItem('scancount_sessions_v1', JSON.stringify(nextSessions));
+      } catch {
+        // IndexedDB holds the authoritative updated sessions
+      }
+    }
+  } catch (err) {
+    console.warn('Failed to propagate restored locations to stored sessions:', err);
+  }
+
+  return result;
 }
 
 
@@ -1389,21 +1500,51 @@ export async function restoreFullDatabaseBackup(
         await setMicroBizSalesSync(data.salesRecords);
         idbSalesHydrationPromise = Promise.resolve(cachedMicroBizSales || []);
       }
+      const incomingLocationsRaw = Array.isArray(data.savedLocations)
+        ? data.savedLocations
+        : Array.isArray(data.locations)
+        ? data.locations
+        : null;
+      if (incomingLocationsRaw) {
+        saveLocations(mergeLocationRecords([], incomingLocationsRaw));
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent(LOCATIONS_UPDATED_EVENT));
+        }
+      }
       return {
         success: true,
         restoredProducts: backupProducts.length,
-        message: `Successfully restored ${backupProducts.length} products from backup file.`,
+        message: `Successfully restored ${backupProducts.length} products${
+          incomingLocationsRaw ? ` and ${incomingLocationsRaw.length} locations` : ''
+        } from backup file.`,
       };
     } else {
       // Safe merge (preserves existing items and only adds/updates from backup)
       const res = await saveProductsToLocalDb(backupProducts);
       if (Array.isArray(data.salesRecords) && data.salesRecords.length > 0) {
-        await saveMicroBizSalesRecords(data.salesRecords, 'backup.json');
+        await saveMicroBizSalesRecords(data.salesRecords, 'backup.json', {
+          skipShelfReplenishment: true,
+        });
+      }
+      const incomingLocationsRaw = Array.isArray(data.savedLocations)
+        ? data.savedLocations
+        : Array.isArray(data.locations)
+        ? data.locations
+        : null;
+      if (incomingLocationsRaw && incomingLocationsRaw.length > 0) {
+        saveLocations(mergeLocationRecords(loadLocations(), incomingLocationsRaw));
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent(LOCATIONS_UPDATED_EVENT));
+        }
       }
       return {
         success: true,
         restoredProducts: res.savedCount,
-        message: `Safely merged ${backupProducts.length} backup products into existing database (total: ${res.totalCatalogCount}).`,
+        message: `Safely merged ${backupProducts.length} backup products${
+          incomingLocationsRaw && incomingLocationsRaw.length > 0
+            ? ` and ${incomingLocationsRaw.length} locations`
+            : ''
+        } into existing database (total: ${res.totalCatalogCount}).`,
       };
     }
 
@@ -2684,6 +2825,7 @@ export interface PosSalesCsvCommitResult {
   unmatchedRows: number;
   deductedFromBookQty: boolean;
   totalUnitsDeducted: number;
+  shelfReplenishment?: ShelfSalesReplenishmentSummary;
 }
 
 /**
@@ -3095,6 +3237,21 @@ export async function commitPosSalesCsvUpload(
     await saveProductsToLocalDb(updatedCatalog);
   }
 
+  let shelfReplenishment: ShelfSalesReplenishmentSummary | undefined;
+  if (saleSource === 'sales_csv' && newlyAddedSales.length > 0) {
+    const postMatcher = buildPosBarcodeMatcher(updatedCatalog);
+    shelfReplenishment = enqueueSoldItemsToShelfReplenishment(
+      newlyAddedSales,
+      updatedCatalog,
+      {
+        mode: 'auto',
+        resolveCatalogItem: (rec) =>
+          postMatcher(rec.sku, rec.itemName).item ||
+          (rec.vendorSku ? postMatcher(rec.vendorSku, rec.itemName).item : undefined),
+      }
+    );
+  }
+
   return {
     updatedCatalog,
     addedSalesCount,
@@ -3109,6 +3266,7 @@ export async function commitPosSalesCsvUpload(
     unmatchedRows,
     deductedFromBookQty: options.deductFromBookQty,
     totalUnitsDeducted: Number(totalUnitsDeducted.toFixed(2)),
+    shelfReplenishment,
   };
 }
 
@@ -3254,7 +3412,8 @@ export async function commitInternalTransferPo(
  */
 export async function saveMicroBizSalesRecords(
   incoming: MicroBizSaleRecord[],
-  fileName: string = 'TRANS.DBF'
+  fileName: string = 'TRANS.DBF',
+  options?: { skipShelfReplenishment?: boolean }
 ): Promise<MicroBizSalesSyncResult> {
   const yieldToMain = (): Promise<void> =>
     new Promise((resolve) => {
@@ -3526,6 +3685,24 @@ export async function saveMicroBizSalesRecords(
     }
   }
 
+  let shelfReplenishment: ShelfSalesReplenishmentSummary | undefined;
+  if (!options?.skipShelfReplenishment && newlyAdded.length > 0) {
+    const postCatalog = getLocalProductsSync().length > 0 ? getLocalProductsSync() : catalog;
+    if (postCatalog.length > 0) {
+      const postMatcher = buildPosBarcodeMatcher(postCatalog);
+      shelfReplenishment = enqueueSoldItemsToShelfReplenishment(
+        newlyAdded,
+        postCatalog,
+        {
+          mode: 'auto',
+          resolveCatalogItem: (rec) =>
+            postMatcher(rec.sku, rec.itemName).item ||
+            (rec.vendorSku ? postMatcher(rec.vendorSku, rec.itemName).item : undefined),
+        }
+      );
+    }
+  }
+
   return {
     addedCount,
     duplicateCount,
@@ -3537,6 +3714,7 @@ export async function saveMicroBizSalesRecords(
     parsedRowCount: incoming.length,
     dateRangeStart,
     dateRangeEnd,
+    shelfReplenishment,
   };
 }
 

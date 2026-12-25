@@ -169,6 +169,19 @@ export interface InternalTransferPO {
   items: InternalTransferLineItem[];
 }
 
+export interface ShelfSalesReplenishmentSummary {
+  addedSkus: number;
+  updatedSkus: number;
+  reopenedSkus: number;
+  totalSkusAffected: number;
+  totalUnitsAdded: number;
+  processedSaleCount: number;
+  skippedOutOfStock: number;
+  skippedUnmatched: number;
+  skippedAlreadyProcessed: number;
+  skippedOutsideWindow: number;
+}
+
 export interface MicroBizSalesSyncResult {
   addedCount: number;
   duplicateCount: number;
@@ -180,6 +193,7 @@ export interface MicroBizSalesSyncResult {
   parsedRowCount?: number;
   dateRangeStart?: string;
   dateRangeEnd?: string;
+  shelfReplenishment?: ShelfSalesReplenishmentSummary;
 }
 
 export interface ImportSalesDeltaItem {
